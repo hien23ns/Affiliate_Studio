@@ -7,6 +7,7 @@ import socket
 import threading
 import logging
 from typing import List, Optional, Any
+from http.server import HTTPServer, BaseHTTPRequestHandler
 import requests
 import telebot
 from telebot import apihelper
@@ -778,9 +779,6 @@ def start_bot_listener(once: bool = False, timeout: int = 10):
     port_env = os.getenv("PORT")
     if port_env:
         try:
-            from http.server import HTTPServer, BaseHTTPRequestHandler
-            import threading
-
             class HealthHandler(BaseHTTPRequestHandler):
                 def do_GET(self):
                     self.send_response(200)
