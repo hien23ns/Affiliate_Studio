@@ -755,6 +755,31 @@ def start_bot_listener(once: bool = False, timeout: int = 10):
     logger.info(f"   Authorized Chat ID: {authorized_chat_id or 'ALL (Open)'}")
     logger.info("==================================================================")
 
+    # Cloud Deployment Helper: Start dummy HTTP health check if PORT is specified (e.g., Render.com Web Service)
+    port_env = os.getenv("PORT")
+    if port_env:
+        try:
+            from http.server import HTTPServer, BaseHTTPRequestHandler
+            import threading
+
+            class HealthHandler(BaseHTTPRequestHandler):
+                def do_GET(self):
+                    self.send_response(200)
+                    self.send_header("Content-type", "text/plain; charset=utf-8")
+                    self.end_headers()
+                    self.wfile.write(b"Shopee Affiliate Automation Bot is healthy and polling 24/7 OK!\n")
+
+                def log_message(self, format, *args):
+                    pass
+
+            p_val = int(port_env)
+            server = HTTPServer(("0.0.0.0", p_val), HealthHandler)
+            t = threading.Thread(target=server.serve_forever, daemon=True)
+            t.start()
+            logger.info(f"🌐 Cloud Health Server listening on 0.0.0.0:{p_val} (Render.com compatibility)")
+        except Exception as he:
+            logger.warning(f"Could not initialize Cloud Health Server: {he}")
+
     # Infinite resilient polling loop
     while True:
         try:
