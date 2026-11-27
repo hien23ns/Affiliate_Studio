@@ -1,0 +1,38 @@
+# Environment Secrets
+.env
+.env.local
+*.env
+
+# Python Cache
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+.venv/
+
+# Media Assets & Output
+assets/raw/images/*
+!assets/raw/images/.gitkeep
+assets/raw/videos/*
+!assets/raw/videos/.gitkeep
+output/*
+!output/.gitkeep
+shopee-aff-automation/assets/raw/images/*
+!shopee-aff-automation/assets/raw/images/.gitkeep
+shopee-aff-automation/assets/raw/videos/*
+!shopee-aff-automation/assets/raw/videos/.gitkeep
+shopee-aff-automation/output/*
+!shopee-aff-automation/output/.gitkeep
+
+# Sensitive cookies & credentials
+cookies.txt
+shopee-aff-automation/cookies.txt
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
