@@ -1,9 +1,9 @@
 name: Shopee Affiliate 24/7 Automation Pipeline
 
 on:
-  schedule:
-    # Runs every 20 minutes automatically 24/7
-    - cron: '*/20 * * * *'
+  # Schedule disabled to prevent conflict with 24/7 continuous Render.com bot
+  # schedule:
+  #   - cron: '*/20 * * * *'
   workflow_dispatch:
     inputs:
       manual_keyword:
