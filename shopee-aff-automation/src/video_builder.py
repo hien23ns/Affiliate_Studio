@@ -439,6 +439,15 @@ class VideoBuilder:
 
         for s_i, img_path in enumerate(slides_to_render):
             seg_out = os.path.join(temp_dir, f"slide_{s_i}.mp4")
+            
+            # Ensure input slide file exists and has content
+            if not os.path.exists(img_path) or os.path.getsize(img_path) < 100:
+                logger.warning(f"Slide image {img_path} missing or empty. Regenerating background frame...")
+                subprocess.run([
+                    "ffmpeg", "-y", "-f", "lavfi", "-i", "color=c=0x1A1A24:s=1080x1920:d=1",
+                    "-frames:v", "1", img_path
+                ], capture_output=True, timeout=10)
+
             # Alternating zoom-in and zoom-out
             zoom_expr = "min(zoom+0.0015,1.15)" if (s_i % 2 == 0) else "max(1.15-0.0015*on,1.0)"
             pan_expr = "x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
@@ -460,8 +469,25 @@ class VideoBuilder:
                 "-pix_fmt", "yuv420p",
                 "-an", seg_out
             ]
-            subprocess.run(cmd_slide, check=True, capture_output=True)
-            slide_segments.append(seg_out)
+            try:
+                res_s = subprocess.run(cmd_slide, capture_output=True, text=True, timeout=25)
+                if res_s.returncode != 0 or not os.path.exists(seg_out):
+                    logger.warning(f"Zoompan slide failed (returncode {res_s.returncode}). Using safe static scale fallback.")
+                    cmd_simple = [
+                        "ffmpeg", "-y",
+                        "-loop", "1",
+                        "-i", img_path,
+                        "-vf", "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920",
+                        "-t", f"{slide_duration:.2f}",
+                        "-c:v", "libx264",
+                        "-preset", "veryfast",
+                        "-pix_fmt", "yuv420p",
+                        "-an", seg_out
+                    ]
+                    subprocess.run(cmd_simple, check=True, capture_output=True, timeout=20)
+                slide_segments.append(seg_out)
+            except Exception as slide_err:
+                logger.error(f"Error producing slide segment {s_i}: {slide_err}")
 
         concat_list = os.path.join(temp_dir, "slide_concat.txt")
         with open(concat_list, "w", encoding="utf-8") as f:

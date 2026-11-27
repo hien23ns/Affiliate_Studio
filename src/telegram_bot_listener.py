@@ -4,6 +4,7 @@ import io
 import csv
 import time
 import socket
+import threading
 import logging
 from typing import List, Optional, Any
 import requests
@@ -52,6 +53,7 @@ def start_bot_listener(once: bool = False, timeout: int = 10):
     script_gen = ScriptGenerator()
     builder = VideoBuilder()
     notifier = TelegramNotifier(bot_token=bot_token, chat_id=authorized_chat_id)
+    pipeline_lock = threading.Lock()
 
     def is_authorized(message) -> bool:
         """Verifies message is sent by the owner."""
@@ -172,90 +174,98 @@ def start_bot_listener(once: bool = False, timeout: int = 10):
 
         raw_input = parts[1].strip()
 
-        try:
-            fetcher.clean_raw_directories()
-
-            # Check if user provided a direct Shopee URL
-            shopee_match = re.search(r'(https?://[^\s]*(?:shopee\.vn|shp\.ee|shope\.ee)[^\s]*)', raw_input)
-            if shopee_match:
-                shopee_url = shopee_match.group(1)
-                remaining_text = raw_input.replace(shopee_url, "").strip()
-                custom_title = remaining_text if len(remaining_text) >= 3 else None
-
-                status_msg = bot.reply_to(
-                    message,
-                    "🔍 <b>[Tự Động Hóa] Đang bóc tách link Shopee và săn video review viral tương ứng...</b>"
-                )
-
-                product = hunter.resolve_shopee_link(shopee_url, custom_title=custom_title, sub_ids=["telegram_bot"])
-                if product.get("status") == "NEED_CUSTOM_TITLE":
-                    bot.edit_message_text(product["message"], message.chat.id, status_msg.message_id)
-                    return
-
-                # Clean keyword for review video search
-                prod_title = custom_title or product.get("productName", "")
-                clean_kw = re.sub(r'\[.*?\]|\(.*?\)', '', prod_title).strip()
-                clean_kw = clean_kw.split(" - ")[0].split(" | ")[0][:35]
-            else:
-                keyword = raw_input
-                status_msg = bot.reply_to(
-                    message,
-                    f"🔍 <b>[Tự Động Hóa] Đang săn video review viral cho:</b> '<code>{keyword}</code>'..."
-                )
-
-                # Check sample_products.json for pre-verified products matching keyword
-                matched_prod = None
-                sample_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "sample_products.json")
-                if os.path.exists(sample_path):
-                    try:
-                        with open(sample_path, "r", encoding="utf-8") as sf:
-                            samples = json.load(sf)
-                            for sp in samples:
-                                sp_name = sp.get("productName", "").lower()
-                                if any(w in sp_name for w in keyword.lower().split() if len(w) > 2):
-                                    matched_prod = sp
-                                    break
-                    except Exception:
-                        pass
-
-                if matched_prod:
-                    product = dict(matched_prod)
-                    product["itemId"] = f"auto_{int(time.time())}"
-                else:
-                    search_link = ShopeeHunter.generate_search_link(keyword)
-                    product = {
-                        "itemId": f"auto_{int(time.time())}",
-                        "productName": keyword.title(),
-                        "price": 0,
-                        "sales": 1800,
-                        "commissionRate": 0.12,
-                        "ratingStar": 4.9,
-                        "shortLink": search_link,
-                        "highlights": [
-                            f"Tiện ích thông minh cho {keyword}",
-                            "Thiết kế nhỏ gọn, độ bền cao, nhiều lượt đánh giá 5 sao"
-                        ]
-                    }
-                clean_kw = keyword
-
-            # Hunt single best viral video (max_results=1) to ensure 100% product consistency across all scenes
-            media_info = fetcher.search_viral_videos(clean_kw, max_results=1)
-
-            if media_info.get("type") == "error":
-                logger.warning(f"Video search yielded no clips for '{clean_kw}'. Falling back to dynamic slideshow...")
-                media_info = fetcher.fetch_media_for_product(product)
-
-            bot.edit_message_text(
-                f"🎬 <b>Đã săn được video review viral đồng nhất!</b>\n"
-                f"✍️ Đang viết kịch bản AI, tạo Caption & Hashtags và render video chuẩn CapCut Studio...",
-                message.chat.id,
-                status_msg.message_id
+        if pipeline_lock.locked():
+            bot.reply_to(
+                message,
+                "⏳ <b>Hệ thống đang dựng video cho yêu cầu trước!</b>\n"
+                "<i>Yêu cầu của bạn đã được đưa vào hàng đợi và sẽ tự động bắt đầu ngay sau khi video hiện tại hoàn tất...</i>"
             )
 
-            _execute_render_pipeline(message, status_msg, product, media_info, user_notes=f"Review chân thật {clean_kw}")
-        except Exception as e:
-            logger.error(f"Error in /auto: {e}")
-            bot.edit_message_text(f"❌ Lỗi tự động hóa: {str(e)}", message.chat.id, status_msg.message_id)
+        with pipeline_lock:
+            try:
+                fetcher.clean_raw_directories()
+
+                # Check if user provided a direct Shopee URL
+                shopee_match = re.search(r'(https?://[^\s]*(?:shopee\.vn|shp\.ee|shope\.ee)[^\s]*)', raw_input)
+                if shopee_match:
+                    shopee_url = shopee_match.group(1)
+                    remaining_text = raw_input.replace(shopee_url, "").strip()
+                    custom_title = remaining_text if len(remaining_text) >= 3 else None
+
+                    status_msg = bot.reply_to(
+                        message,
+                        "🔍 <b>[Tự Động Hóa] Đang bóc tách link Shopee và săn video review viral tương ứng...</b>"
+                    )
+
+                    product = hunter.resolve_shopee_link(shopee_url, custom_title=custom_title, sub_ids=["telegram_bot"])
+                    if product.get("status") == "NEED_CUSTOM_TITLE":
+                        bot.edit_message_text(product["message"], message.chat.id, status_msg.message_id)
+                        return
+
+                    # Clean keyword for review video search
+                    prod_title = custom_title or product.get("productName", "")
+                    clean_kw = re.sub(r'\[.*?\]|\(.*?\)', '', prod_title).strip()
+                    clean_kw = clean_kw.split(" - ")[0].split(" | ")[0][:35]
+                else:
+                    keyword = raw_input
+                    status_msg = bot.reply_to(
+                        message,
+                        f"🔍 <b>[Tự Động Hóa] Đang săn video review viral cho:</b> '<code>{keyword}</code>'..."
+                    )
+
+                    # Check sample_products.json for pre-verified products matching keyword
+                    matched_prod = None
+                    sample_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "sample_products.json")
+                    if os.path.exists(sample_path):
+                        try:
+                            with open(sample_path, "r", encoding="utf-8") as sf:
+                                samples = json.load(sf)
+                                for sp in samples:
+                                    sp_name = sp.get("productName", "").lower()
+                                    if any(w in sp_name for w in keyword.lower().split() if len(w) > 2):
+                                        matched_prod = sp
+                                        break
+                        except Exception:
+                            pass
+
+                    if matched_prod:
+                        product = dict(matched_prod)
+                        product["itemId"] = f"auto_{int(time.time())}"
+                    else:
+                        search_link = ShopeeHunter.generate_search_link(keyword)
+                        product = {
+                            "itemId": f"auto_{int(time.time())}",
+                            "productName": keyword.title(),
+                            "price": 0,
+                            "sales": 1800,
+                            "commissionRate": 0.12,
+                            "ratingStar": 4.9,
+                            "shortLink": search_link,
+                            "highlights": [
+                                f"Tiện ích thông minh cho {keyword}",
+                                "Thiết kế nhỏ gọn, độ bền cao, nhiều lượt đánh giá 5 sao"
+                            ]
+                        }
+                    clean_kw = keyword
+
+                # Hunt single best viral video (max_results=1) to ensure 100% product consistency across all scenes
+                media_info = fetcher.search_viral_videos(clean_kw, max_results=1)
+
+                if media_info.get("type") == "error":
+                    logger.warning(f"Video search yielded no clips for '{clean_kw}'. Falling back to dynamic slideshow...")
+                    media_info = fetcher.fetch_media_for_product(product)
+
+                bot.edit_message_text(
+                    f"🎬 <b>Đã săn được video review viral đồng nhất!</b>\n"
+                    f"✍️ Đang viết kịch bản AI, tạo Caption & Hashtags và render video chuẩn CapCut Studio...",
+                    message.chat.id,
+                    status_msg.message_id
+                )
+
+                _execute_render_pipeline(message, status_msg, product, media_info, user_notes=f"Review chân thật {clean_kw}")
+            except Exception as e:
+                logger.error(f"Error in /auto: {e}")
+                bot.edit_message_text(f"❌ Lỗi tự động hóa: {str(e)}", message.chat.id, status_msg.message_id)
 
     @bot.message_handler(commands=["hunt"])
     def handle_hunt(message):
@@ -304,50 +314,54 @@ def start_bot_listener(once: bool = False, timeout: int = 10):
             return
 
         item_id = parts[1].strip()
-        status_msg = bot.reply_to(message, f"⏳ <i>Đã nhận yêu cầu! Đang dựng video cho sản phẩm ID: <code>{item_id}</code>...</i>")
+        if pipeline_lock.locked():
+            bot.reply_to(message, "⏳ <i>Hệ thống đang bận render video trước. Lệnh của bạn đã được xếp vào hàng đợi...</i>")
 
-        try:
-            # 1. Product Metadata
-            product = hunter.get_product_by_id(item_id)
-            if not product:
-                # Fallback mock product
-                product = {
-                    "itemId": item_id,
-                    "productName": f"Sản Phẩm Shopee {item_id}",
-                    "price": 149000,
-                    "sales": 3200,
-                    "ratingStar": 4.9,
-                    "commissionRate": 0.12,
-                    "productLink": f"https://shopee.vn/product/123/{item_id}",
-                    "shortLink": hunter.generate_short_link(f"https://shopee.vn/product/123/{item_id}", sub_ids=["telegram_bot"]),
-                    "imageUrls": [
-                        "https://images.unsplash.com/photo-1583863788434-e58a36330cf0?w=800",
-                        "https://images.unsplash.com/photo-1609081219090-a6d8173087ec?w=800"
-                    ],
-                    "highlights": ["Chất lượng cao bền bỉ", "Tiện ích cho cuộc sống hàng ngày"]
-                }
+        with pipeline_lock:
+            status_msg = bot.reply_to(message, f"⏳ <i>Đã nhận yêu cầu! Đang dựng video cho sản phẩm ID: <code>{item_id}</code>...</i>")
 
-            # 2. Media
-            media_info = fetcher.fetch_media_for_product(product)
-            if media_info.get("type") == "error":
-                bot.edit_message_text(media_info["message"], message.chat.id, status_msg.message_id)
-                return
+            try:
+                # 1. Product Metadata
+                product = hunter.get_product_by_id(item_id)
+                if not product:
+                    # Fallback mock product
+                    product = {
+                        "itemId": item_id,
+                        "productName": f"Sản Phẩm Shopee {item_id}",
+                        "price": 149000,
+                        "sales": 3200,
+                        "ratingStar": 4.9,
+                        "commissionRate": 0.12,
+                        "productLink": f"https://shopee.vn/product/123/{item_id}",
+                        "shortLink": hunter.generate_short_link(f"https://shopee.vn/product/123/{item_id}", sub_ids=["telegram_bot"]),
+                        "imageUrls": [
+                            "https://images.unsplash.com/photo-1583863788434-e58a36330cf0?w=800",
+                            "https://images.unsplash.com/photo-1609081219090-a6d8173087ec?w=800"
+                        ],
+                        "highlights": ["Chất lượng cao bền bỉ", "Tiện ích cho cuộc sống hàng ngày"]
+                    }
 
-            # 3. Script
-            script = script_gen.generate_script(product)
+                # 2. Media
+                media_info = fetcher.fetch_media_for_product(product)
+                if media_info.get("type") == "error":
+                    bot.edit_message_text(media_info["message"], message.chat.id, status_msg.message_id)
+                    return
 
-            # 4. Render
-            video_path = builder.build_video(product, script, media_info)
+                # 3. Script
+                script = script_gen.generate_script(product)
 
-            # 5. Send Video
-            caption = notifier.format_caption(product, script_data=script)
-            send_video_with_retry(message.chat.id, video_path, caption)
+                # 4. Render
+                video_path = builder.build_video(product, script, media_info)
 
-            notifier.record_processed_item(item_id, product)
-            bot.edit_message_text("✅ <b>Dựng video thành công! Video đã được gửi đến bạn bên dưới.</b>", message.chat.id, status_msg.message_id)
-        except Exception as e:
-            logger.error(f"Error in /make {item_id}: {e}")
-            bot.reply_to(message, f"❌ Lỗi khi tạo video: {str(e)}")
+                # 5. Send Video
+                caption = notifier.format_caption(product, script_data=script)
+                send_video_with_retry(message.chat.id, video_path, caption)
+
+                notifier.record_processed_item(item_id, product)
+                bot.edit_message_text("✅ <b>Dựng video thành công! Video đã được gửi đến bạn bên dưới.</b>", message.chat.id, status_msg.message_id)
+            except Exception as e:
+                logger.error(f"Error in /make {item_id}: {e}")
+                bot.reply_to(message, f"❌ Lỗi khi tạo video: {str(e)}")
 
     user_pending_videos = {}
 
@@ -499,26 +513,27 @@ def start_bot_listener(once: bool = False, timeout: int = 10):
                 status_msg.message_id
             )
 
-            for idx, prod in enumerate(top_products):
-                item_status = bot.reply_to(
-                    message,
-                    f"⏳ <b>[{idx+1}/{len(top_products)}] Đang tự động săn video review & dựng video:</b>\n"
-                    f"👉 <b>{prod['productName']}</b>"
-                )
-                try:
-                    fetcher.clean_raw_directories()
-                    search_kw = re.sub(r'\[.*?\]|\(.*?\)', '', prod['productName']).strip()
-                    search_kw = search_kw.split(" - ")[0].split(" | ")[0][:40]
+            with pipeline_lock:
+                for idx, prod in enumerate(top_products):
+                    item_status = bot.reply_to(
+                        message,
+                        f"⏳ <b>[{idx+1}/{len(top_products)}] Đang tự động săn video review & dựng video:</b>\n"
+                        f"👉 <b>{prod['productName']}</b>"
+                    )
+                    try:
+                        fetcher.clean_raw_directories()
+                        search_kw = re.sub(r'\[.*?\]|\(.*?\)', '', prod['productName']).strip()
+                        search_kw = search_kw.split(" - ")[0].split(" | ")[0][:40]
 
-                    media_info = fetcher.search_viral_videos(search_kw, max_results=2)
-                    if media_info.get("type") == "error":
-                        media_info = fetcher.fetch_media_for_product(prod)
+                        media_info = fetcher.search_viral_videos(search_kw, max_results=1)
+                        if media_info.get("type") == "error":
+                            media_info = fetcher.fetch_media_for_product(prod)
 
-                    _execute_render_pipeline(message, item_status, prod, media_info, user_notes=f"Sản phẩm hot từ CSV: {search_kw}")
-                    time.sleep(2)
-                except Exception as item_err:
-                    logger.error(f"Error processing CSV item {prod['productName']}: {item_err}")
-                    bot.edit_message_text(f"❌ Lỗi xử lý sản phẩm {idx+1}: {item_err}", message.chat.id, item_status.message_id)
+                        _execute_render_pipeline(message, item_status, prod, media_info, user_notes=f"Sản phẩm hot từ CSV: {search_kw}")
+                        time.sleep(2)
+                    except Exception as item_err:
+                        logger.error(f"Error processing CSV item {prod['productName']}: {item_err}")
+                        bot.edit_message_text(f"❌ Lỗi xử lý sản phẩm {idx+1}: {item_err}", message.chat.id, item_status.message_id)
 
             bot.reply_to(message, "🎉 <b>Đã hoàn thành toàn bộ danh sách dựng video từ file CSV của bạn!</b>")
 
@@ -656,50 +671,54 @@ def start_bot_listener(once: bool = False, timeout: int = 10):
         shopee_url = shopee_urls[0]
         user_notes = " ".join(notes_lines).strip() if notes_lines else None
 
-        status_msg = bot.reply_to(
-            message,
-            "⏳ <b>Đã nhận yêu cầu! Đang chuẩn bị video, viết kịch bản và render video 9:16...</b>"
-        )
+        if pipeline_lock.locked():
+            bot.reply_to(message, "⏳ <i>Hệ thống đang render video cho yêu cầu trước. Yêu cầu của bạn đã vào hàng đợi...</i>")
 
-        try:
-            # Step 1: Resolve Shopee Link & ShortLink (prioritizing custom title if provided)
-            logger.info(f"Resolving Shopee Link: {shopee_url} (custom title: '{user_notes}')")
-            product = hunter.resolve_shopee_link(shopee_url, custom_title=user_notes, sub_ids=["telegram_bot"])
-
-            # If Shopee blocked title extraction and user didn't enter custom title:
-            if product.get("status") == "NEED_CUSTOM_TITLE":
-                if direct_video_file:
-                    user_pending_videos[str(message.chat.id)] = {
-                        "video_file": direct_video_file,
-                        "shopee_url": shopee_url,
-                        "timestamp": time.time()
-                    }
-                bot.edit_message_text(product["message"], message.chat.id, status_msg.message_id)
-                return
-
-            # Step 2: Fetch Media
-            if direct_video_file and os.path.exists(direct_video_file):
-                logger.info(f"Using direct video file: {direct_video_file}")
-                media_info = {"type": "video", "files": [direct_video_file]}
-            else:
-                logger.info(f"Fetching media (found {len(video_urls)} video URLs)...")
-                media_info = fetcher.fetch_media_for_product(product, direct_video_urls=video_urls)
-
-            # If user requested video reviews but all downloads failed:
-            if media_info.get("type") == "error":
-                bot.edit_message_text(media_info["message"], message.chat.id, status_msg.message_id)
-                return
-
-            # Step 3, 4, 5: Execute pipeline
-            _execute_render_pipeline(message, status_msg, product, media_info, user_notes=user_notes)
-
-        except Exception as e:
-            logger.error(f"Pipeline error processing link: {e}")
-            bot.edit_message_text(
-                f"❌ <b>Đã xảy ra lỗi trong quá trình xử lý:</b>\n<code>{str(e)}</code>",
-                message.chat.id,
-                status_msg.message_id
+        with pipeline_lock:
+            status_msg = bot.reply_to(
+                message,
+                "⏳ <b>Đã nhận yêu cầu! Đang chuẩn bị video, viết kịch bản và render video 9:16...</b>"
             )
+
+            try:
+                # Step 1: Resolve Shopee Link & ShortLink (prioritizing custom title if provided)
+                logger.info(f"Resolving Shopee Link: {shopee_url} (custom title: '{user_notes}')")
+                product = hunter.resolve_shopee_link(shopee_url, custom_title=user_notes, sub_ids=["telegram_bot"])
+
+                # If Shopee blocked title extraction and user didn't enter custom title:
+                if product.get("status") == "NEED_CUSTOM_TITLE":
+                    if direct_video_file:
+                        user_pending_videos[str(message.chat.id)] = {
+                            "video_file": direct_video_file,
+                            "shopee_url": shopee_url,
+                            "timestamp": time.time()
+                        }
+                    bot.edit_message_text(product["message"], message.chat.id, status_msg.message_id)
+                    return
+
+                # Step 2: Fetch Media
+                if direct_video_file and os.path.exists(direct_video_file):
+                    logger.info(f"Using direct video file: {direct_video_file}")
+                    media_info = {"type": "video", "files": [direct_video_file]}
+                else:
+                    logger.info(f"Fetching media (found {len(video_urls)} video URLs)...")
+                    media_info = fetcher.fetch_media_for_product(product, direct_video_urls=video_urls)
+
+                # If user requested video reviews but all downloads failed:
+                if media_info.get("type") == "error":
+                    bot.edit_message_text(media_info["message"], message.chat.id, status_msg.message_id)
+                    return
+
+                # Step 3, 4, 5: Execute pipeline
+                _execute_render_pipeline(message, status_msg, product, media_info, user_notes=user_notes)
+
+            except Exception as e:
+                logger.error(f"Pipeline error processing link: {e}")
+                bot.edit_message_text(
+                    f"❌ <b>Đã xảy ra lỗi trong quá trình xử lý:</b>\n<code>{str(e)}</code>",
+                    message.chat.id,
+                    status_msg.message_id
+                )
 
     def process_pending_updates() -> int:
         """

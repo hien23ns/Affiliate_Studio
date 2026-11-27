@@ -446,7 +446,7 @@ class MediaFetcher:
         except Exception as e:
             logger.warning(f"TikWM feed search error: {e}. Engaging yt-dlp fallback search...")
 
-        # Attempt 2: Fallback using yt-dlp search
+        # Attempt 2: Fallback using fast yt-dlp search
         import unicodedata
         def _strip_accents(s: str) -> str:
             nfkd = unicodedata.normalize('NFKD', s)
@@ -455,25 +455,20 @@ class MediaFetcher:
         clean_kw_no = _strip_accents(clean_kw)
         logger.info(f"Engaging yt-dlp review video search for: '{clean_kw}' (unaccented: '{clean_kw_no}')...")
         try:
+            # Focused fast search queries (1-2 queries max for lightning speed & low RAM)
             search_queries = [
-                f"{clean_kw} review",
                 f"{clean_kw_no} review shorts",
-                f"{clean_kw} #shorts",
-                f"tiktok {clean_kw}",
-                f"{clean_kw_no} #shorts",
-                f"unbox {clean_kw}",
-                f"{clean_kw_no} review",
-                f"{clean_kw}"
+                f"{clean_kw} review"
             ]
             for query in search_queries:
                 cmd_dump = [
                     "yt-dlp",
                     "--dump-json",
                     "--flat-playlist",
-                    "--default-search", "ytsearch8",
+                    "--default-search", "ytsearch6",
                     query
                 ]
-                res_dump = subprocess.run(cmd_dump, capture_output=True, text=True, timeout=30)
+                res_dump = subprocess.run(cmd_dump, capture_output=True, text=True, timeout=20)
                 if res_dump.returncode == 0 and res_dump.stdout.strip():
                     items = []
                     for line in res_dump.stdout.strip().split("\n"):
@@ -486,14 +481,14 @@ class MediaFetcher:
                         except Exception:
                             continue
 
-                    # Multi-tier selection: prefer 12-65s shorts, relax up to 600s
+                    # Tier 1: Real vertical shorts (12s to 65s)
                     valid_items = [(dur, it) for dur, it in items if 12 <= dur <= 65]
+                    # Tier 2: Shortest available clips (10s to 180s)
                     if not valid_items:
-                        valid_items = [(dur, it) for dur, it in items if 12 <= dur <= 180]
+                        valid_items = sorted([(dur, it) for dur, it in items if 10 <= dur <= 180], key=lambda x: x[0])
+                    # Tier 3: Any clip under 300s
                     if not valid_items:
-                        valid_items = [(dur, it) for dur, it in items if 10 <= dur <= 600]
-                    if not valid_items:
-                        valid_items = [(dur, it) for dur, it in items]
+                        valid_items = sorted([(dur, it) for dur, it in items if 10 <= dur <= 300], key=lambda x: x[0])
 
                     for idx, (dur, it) in enumerate(valid_items[:max_results]):
                         v_url = it.get("url") or it.get("webpage_url")
@@ -504,14 +499,15 @@ class MediaFetcher:
                                 "--no-playlist",
                                 "--format", "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/best[ext=mp4]/best",
                                 "--output", v_target,
+                                "--max-filesize", "25M",
                                 "--no-warnings"
                             ]
-                            # If video is long, download a 40-second highlight section to save bandwidth
+                            # Only trim if video is longer than 65s
                             if dur > 65:
-                                dl_cmd.extend(["--download-sections", "*00:00:05-00:00:45"])
+                                dl_cmd.extend(["--download-sections", "*00:00:05-00:00:35"])
                             dl_cmd.append(v_url)
 
-                            dl_res = subprocess.run(dl_cmd, capture_output=True, text=True, timeout=90)
+                            dl_res = subprocess.run(dl_cmd, capture_output=True, text=True, timeout=45)
                             # Retry with loose format if strict format failed
                             if dl_res.returncode != 0 or not self.is_valid_video_file(v_target):
                                 dl_cmd_loose = [
@@ -519,12 +515,13 @@ class MediaFetcher:
                                     "--no-playlist",
                                     "--format", "bestvideo+bestaudio/best",
                                     "--output", v_target,
+                                    "--max-filesize", "25M",
                                     "--no-warnings"
                                 ]
                                 if dur > 65:
-                                    dl_cmd_loose.extend(["--download-sections", "*00:00:05-00:00:45"])
+                                    dl_cmd_loose.extend(["--download-sections", "*00:00:05-00:00:35"])
                                 dl_cmd_loose.append(v_url)
-                                dl_res = subprocess.run(dl_cmd_loose, capture_output=True, text=True, timeout=90)
+                                dl_res = subprocess.run(dl_cmd_loose, capture_output=True, text=True, timeout=45)
 
                             if dl_res.returncode == 0 and self.is_valid_video_file(v_target):
                                 logger.info(f"Downloaded review video via yt-dlp search: {v_target} ({os.path.getsize(v_target)} bytes)")
