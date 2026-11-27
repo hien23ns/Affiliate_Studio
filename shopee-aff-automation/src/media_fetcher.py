@@ -447,14 +447,23 @@ class MediaFetcher:
             logger.warning(f"TikWM feed search error: {e}. Engaging yt-dlp fallback search...")
 
         # Attempt 2: Fallback using yt-dlp search
-        logger.info(f"Engaging yt-dlp review video search for: '{clean_kw}'...")
+        import unicodedata
+        def _strip_accents(s: str) -> str:
+            nfkd = unicodedata.normalize('NFKD', s)
+            return ''.join([c for c in nfkd if not unicodedata.combining(c)]).replace('đ', 'd').replace('Đ', 'D')
+
+        clean_kw_no = _strip_accents(clean_kw)
+        logger.info(f"Engaging yt-dlp review video search for: '{clean_kw}' (unaccented: '{clean_kw_no}')...")
         try:
             search_queries = [
-                f"tiktok {clean_kw}",
+                f"{clean_kw} review",
+                f"{clean_kw_no} review shorts",
                 f"{clean_kw} #shorts",
-                f"{clean_kw} review shorts",
-                f"review {clean_kw}",
-                f"unbox {clean_kw}"
+                f"tiktok {clean_kw}",
+                f"{clean_kw_no} #shorts",
+                f"unbox {clean_kw}",
+                f"{clean_kw_no} review",
+                f"{clean_kw}"
             ]
             for query in search_queries:
                 cmd_dump = [
@@ -464,7 +473,7 @@ class MediaFetcher:
                     "--default-search", "ytsearch8",
                     query
                 ]
-                res_dump = subprocess.run(cmd_dump, capture_output=True, text=True, timeout=25)
+                res_dump = subprocess.run(cmd_dump, capture_output=True, text=True, timeout=30)
                 if res_dump.returncode == 0 and res_dump.stdout.strip():
                     items = []
                     for line in res_dump.stdout.strip().split("\n"):
@@ -503,6 +512,20 @@ class MediaFetcher:
                             dl_cmd.append(v_url)
 
                             dl_res = subprocess.run(dl_cmd, capture_output=True, text=True, timeout=90)
+                            # Retry with loose format if strict format failed
+                            if dl_res.returncode != 0 or not self.is_valid_video_file(v_target):
+                                dl_cmd_loose = [
+                                    "yt-dlp",
+                                    "--no-playlist",
+                                    "--format", "bestvideo+bestaudio/best",
+                                    "--output", v_target,
+                                    "--no-warnings"
+                                ]
+                                if dur > 65:
+                                    dl_cmd_loose.extend(["--download-sections", "*00:00:05-00:00:45"])
+                                dl_cmd_loose.append(v_url)
+                                dl_res = subprocess.run(dl_cmd_loose, capture_output=True, text=True, timeout=90)
+
                             if dl_res.returncode == 0 and self.is_valid_video_file(v_target):
                                 logger.info(f"Downloaded review video via yt-dlp search: {v_target} ({os.path.getsize(v_target)} bytes)")
                                 downloaded_videos.append(v_target)
