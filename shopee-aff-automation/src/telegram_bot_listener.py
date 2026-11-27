@@ -1,0 +1,771 @@
+import os
+import re
+import io
+import csv
+import time
+import socket
+import logging
+from typing import List, Optional, Any
+import requests
+import telebot
+from telebot import apihelper
+from dotenv import load_dotenv
+
+# Set explicit global socket timeout to prevent SSL write timeouts on mobile network uploads
+socket.setdefaulttimeout(300)
+
+# Extend network timeouts to prevent 'write operation timed out' on 5MB+ MP4 uploads
+apihelper.CONNECT_TIMEOUT = 120
+apihelper.READ_TIMEOUT = 600
+apihelper.RETRY_ON_ERROR = True
+apihelper.RETRY_ENGINE = 1
+
+from src.hunt_products import ShopeeHunter
+from src.media_fetcher import MediaFetcher
+from src.script_generator import ScriptGenerator
+from src.video_builder import VideoBuilder
+from src.telegram_notifier import TelegramNotifier
+
+logger = logging.getLogger("TelegramBotListener")
+
+def start_bot_listener(once: bool = False, timeout: int = 10):
+    """
+    Module 6: Interactive 2-Way Telegram Bot Controller.
+    - Security: Authenticates sender against TELEGRAM_CHAT_ID.
+    - Continuous Mode: infinity_polling() for real-time local listening.
+    - Bot-Once Mode (once=True): Fetches pending updates, processes them sequentially,
+      acknowledges read receipt with Telegram (offset=last_id + 1), and exits.
+      Perfect for 24/7 automation via GitHub Actions or Cron.
+    """
+    load_dotenv()
+    bot_token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+    authorized_chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+
+    if not bot_token or bot_token.lower() == "mock":
+        logger.error("❌ TELEGRAM_BOT_TOKEN is not configured in .env! Cannot start bot listener.")
+        print("[ERROR] Please provide a valid TELEGRAM_BOT_TOKEN in .env to use the interactive bot.")
+        return
+
+    bot = telebot.TeleBot(bot_token, parse_mode="HTML")
+    hunter = ShopeeHunter()
+    fetcher = MediaFetcher()
+    script_gen = ScriptGenerator()
+    builder = VideoBuilder()
+    notifier = TelegramNotifier(bot_token=bot_token, chat_id=authorized_chat_id)
+
+    def is_authorized(message) -> bool:
+        """Verifies message is sent by the owner."""
+        if not authorized_chat_id:
+            return True
+        sender_id = str(message.chat.id).strip()
+        if sender_id != authorized_chat_id:
+            logger.warning(f"Unauthorized access attempt from Chat ID: {sender_id}")
+            bot.reply_to(message, "⛔ <i>Bạn không có quyền truy cập bot này!</i>")
+            return False
+        return True
+
+    def send_video_with_retry(chat_id: Any, video_path: str, caption: str, max_retries: int = 3) -> bool:
+        """Sends video to Telegram with automatic retry, direct HTTP POST fallback, and document fallback."""
+        v_size_mb = os.path.getsize(video_path) / (1024 * 1024)
+        for attempt in range(1, max_retries + 1):
+            try:
+                logger.info(f"Uploading video to Telegram (attempt {attempt}/{max_retries}, size: {v_size_mb:.2f} MB)...")
+                with open(video_path, "rb") as vf:
+                    bot.send_video(
+                        chat_id,
+                        vf,
+                        caption=caption,
+                        parse_mode="HTML",
+                        supports_streaming=True,
+                        timeout=300
+                    )
+                logger.info("Video delivered successfully to Telegram via Bot API!")
+                return True
+            except Exception as e:
+                logger.warning(f"Telegram upload via telebot failed on attempt {attempt}: {e}. Trying direct HTTP fallback...")
+                try:
+                    # Direct HTTP POST upload fallback via sendVideo
+                    with open(video_path, "rb") as vf:
+                        direct_url = f"https://api.telegram.org/bot{bot_token}/sendVideo"
+                        resp = requests.post(
+                            direct_url,
+                            data={"chat_id": chat_id, "caption": caption, "parse_mode": "HTML", "supports_streaming": True},
+                            files={"video": vf},
+                            timeout=(60, 300)
+                        )
+                    if resp.status_code == 200:
+                        logger.info("Video delivered successfully to Telegram via direct HTTP fallback!")
+                        return True
+                    else:
+                        logger.warning(f"Direct HTTP upload returned HTTP {resp.status_code}: {resp.text}")
+                except Exception as direct_err:
+                    logger.warning(f"Direct HTTP sendVideo error: {direct_err}")
+
+                # Secondary fallback: send as document (bypasses video streaming transcode checks on Telegram servers)
+                try:
+                    logger.info("Attempting delivery via sendDocument endpoint...")
+                    with open(video_path, "rb") as vf:
+                        doc_url = f"https://api.telegram.org/bot{bot_token}/sendDocument"
+                        resp = requests.post(
+                            doc_url,
+                            data={"chat_id": chat_id, "caption": caption, "parse_mode": "HTML"},
+                            files={"document": vf},
+                            timeout=(60, 300)
+                        )
+                    if resp.status_code == 200:
+                        logger.info("Video delivered successfully as document to Telegram!")
+                        return True
+                    else:
+                        logger.warning(f"Direct document upload returned HTTP {resp.status_code}: {resp.text}")
+                except Exception as doc_err:
+                    logger.warning(f"Direct document fallback error: {doc_err}")
+
+                if attempt < max_retries:
+                    time.sleep(3)
+                else:
+                    raise e
+        return False
+
+    @bot.message_handler(commands=["start", "help"])
+    def handle_help(message):
+        if not is_authorized(message):
+            return
+
+        guide_text = (
+            "🤖 <b>SHOPEE AFFILIATE AUTOMATION BOT (PRO)</b>\n\n"
+            "Chào bạn! Dưới đây là các tính năng điều khiển tự động:\n\n"
+            "<b>1. Tự Động Săn Video & Dựng Hoàn Chỉnh (Khuyên Dùng):</b>\n"
+            "👉 <code>/auto &lt;từ khóa sản phẩm&gt;</code>\n"
+            "<i>Ví dụ: <code>/auto quạt mini cầm tay</code> hoặc <code>/auto nồi chiên không dầu</code></i>\n"
+            "⚡ Bot tự động săn video review viral, viết kịch bản, tạo Caption & Hashtag riêng và render video 9:16!\n\n"
+            "<b>2. Nạp Sản Phẩm Hàng Loạt Qua File CSV:</b>\n"
+            "• Đính kèm gửi file <code>.csv</code> xuất từ Shopee Affiliate Portal vào đây.\n"
+            "⚡ Bot tự lọc Top 3 sản phẩm có hoa hồng cao nhất và tự động săn video, dựng video lần lượt!\n\n"
+            "<b>3. Săn Deal & Dựng Theo Mã:</b>\n"
+            "👉 <code>/hunt &lt;từ khóa&gt;</code> (Tìm sản phẩm hoa hồng cao)\n"
+            "👉 <code>/make &lt;item_id&gt;</code> (Dựng video theo mã sản phẩm)\n\n"
+            "<b>4. Dựng Video Theo Link Shopee & TikTok Cụ Thể:</b>\n"
+            "• Gửi 1 link Shopee + 1 link video TikTok/Douyin (kèm tên sản phẩm)\n\n"
+            "<b>5. Gửi Trực Tiếp File Video Từ Điện Thoại:</b>\n"
+            "• Đính kèm gửi thẳng 1 file video MP4 từ máy bạn (kèm link Shopee trong phần Caption) ⚡"
+        )
+        bot.reply_to(message, guide_text)
+
+    @bot.message_handler(commands=["auto"])
+    def handle_auto(message):
+        """Auto-hunts viral review video & generates personalized Shopee Video from keyword or direct Shopee URL."""
+        if not is_authorized(message):
+            return
+
+        parts = message.text.split(maxsplit=1)
+        if len(parts) < 2 or not parts[1].strip():
+            bot.reply_to(
+                message,
+                "💡 <b>Cách dùng lệnh /auto:</b>\n"
+                "👉 <code>/auto &lt;từ khóa sản phẩm&gt;</code> (Tự tìm video & tạo link)\n"
+                "👉 <code>/auto &lt;link Shopee&gt;</code> (Lấy đúng sản phẩm & săn video review tương ứng)\n"
+                "👉 <code>/auto &lt;từ khóa&gt; &lt;link Shopee&gt;</code>\n\n"
+                "<i>Ví dụ: <code>/auto quạt cầm tay mini</code> hoặc <code>/auto https://s.shopee.vn/2VtcqzmZNQ</code></i>\n"
+                "⚡ Bot sẽ tự săn video review viral, viết kịch bản, tạo caption & hashtag riêng và dựng video 9:16 hoàn chỉnh!"
+            )
+            return
+
+        raw_input = parts[1].strip()
+
+        try:
+            fetcher.clean_raw_directories()
+
+            # Check if user provided a direct Shopee URL
+            shopee_match = re.search(r'(https?://[^\s]*(?:shopee\.vn|shp\.ee|shope\.ee)[^\s]*)', raw_input)
+            if shopee_match:
+                shopee_url = shopee_match.group(1)
+                remaining_text = raw_input.replace(shopee_url, "").strip()
+                custom_title = remaining_text if len(remaining_text) >= 3 else None
+
+                status_msg = bot.reply_to(
+                    message,
+                    "🔍 <b>[Tự Động Hóa] Đang bóc tách link Shopee và săn video review viral tương ứng...</b>"
+                )
+
+                product = hunter.resolve_shopee_link(shopee_url, custom_title=custom_title, sub_ids=["telegram_bot"])
+                if product.get("status") == "NEED_CUSTOM_TITLE":
+                    bot.edit_message_text(product["message"], message.chat.id, status_msg.message_id)
+                    return
+
+                # Clean keyword for review video search
+                prod_title = custom_title or product.get("productName", "")
+                clean_kw = re.sub(r'\[.*?\]|\(.*?\)', '', prod_title).strip()
+                clean_kw = clean_kw.split(" - ")[0].split(" | ")[0][:35]
+            else:
+                keyword = raw_input
+                status_msg = bot.reply_to(
+                    message,
+                    f"🔍 <b>[Tự Động Hóa] Đang săn video review viral cho:</b> '<code>{keyword}</code>'..."
+                )
+
+                # Check sample_products.json for pre-verified products matching keyword
+                matched_prod = None
+                sample_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "sample_products.json")
+                if os.path.exists(sample_path):
+                    try:
+                        with open(sample_path, "r", encoding="utf-8") as sf:
+                            samples = json.load(sf)
+                            for sp in samples:
+                                sp_name = sp.get("productName", "").lower()
+                                if any(w in sp_name for w in keyword.lower().split() if len(w) > 2):
+                                    matched_prod = sp
+                                    break
+                    except Exception:
+                        pass
+
+                if matched_prod:
+                    product = dict(matched_prod)
+                    product["itemId"] = f"auto_{int(time.time())}"
+                else:
+                    search_link = ShopeeHunter.generate_search_link(keyword)
+                    product = {
+                        "itemId": f"auto_{int(time.time())}",
+                        "productName": keyword.title(),
+                        "price": 0,
+                        "sales": 1800,
+                        "commissionRate": 0.12,
+                        "ratingStar": 4.9,
+                        "shortLink": search_link,
+                        "highlights": [
+                            f"Tiện ích thông minh cho {keyword}",
+                            "Thiết kế nhỏ gọn, độ bền cao, nhiều lượt đánh giá 5 sao"
+                        ]
+                    }
+                clean_kw = keyword
+
+            # Hunt single best viral video (max_results=1) to ensure 100% product consistency across all scenes
+            media_info = fetcher.search_viral_videos(clean_kw, max_results=1)
+
+            if media_info.get("type") == "error":
+                logger.warning(f"Video search yielded no clips for '{clean_kw}'. Falling back to dynamic slideshow...")
+                media_info = fetcher.fetch_media_for_product(product)
+
+            bot.edit_message_text(
+                f"🎬 <b>Đã săn được video review viral đồng nhất!</b>\n"
+                f"✍️ Đang viết kịch bản AI, tạo Caption & Hashtags và render video chuẩn CapCut Studio...",
+                message.chat.id,
+                status_msg.message_id
+            )
+
+            _execute_render_pipeline(message, status_msg, product, media_info, user_notes=f"Review chân thật {clean_kw}")
+        except Exception as e:
+            logger.error(f"Error in /auto: {e}")
+            bot.edit_message_text(f"❌ Lỗi tự động hóa: {str(e)}", message.chat.id, status_msg.message_id)
+
+    @bot.message_handler(commands=["hunt"])
+    def handle_hunt(message):
+        if not is_authorized(message):
+            return
+
+        parts = message.text.split(maxsplit=1)
+        keyword = parts[1].strip() if len(parts) > 1 else "đồ gia dụng thông minh"
+
+        bot.reply_to(message, f"🔍 <i>Đang quét top sản phẩm hoa hồng cao cho từ khóa: '<b>{keyword}</b>'...</i>")
+
+        try:
+            top_products = hunter.hunt_top_products(keyword, limit=5)
+            if not top_products:
+                bot.reply_to(message, f"⚠️ Không tìm thấy sản phẩm phù hợp cho từ khóa: {keyword}")
+                return
+
+            reply_lines = [f"🔥 <b>TOP SẢN PHẨM HOA HỒNG CAO CHO: '{keyword}'</b>\n"]
+            for idx, p in enumerate(top_products, start=1):
+                name = p.get("productName", "")[:45]
+                price = p.get("price", 0)
+                comm = float(p.get("commissionRate", 0)) * 100
+                sales = p.get("sales", 0)
+                item_id = p.get("itemId", "")
+
+                reply_lines.append(
+                    f"<b>{idx}. {name}...</b>\n"
+                    f"💰 Giá: {price:,} đ | 🎁 Hoa hồng: <b>{comm:.1f}%</b> | Đã bán: {sales:,}\n"
+                    f"👉 Bấm để dựng: <code>/make {item_id}</code>\n"
+                )
+
+            reply_lines.append("<i>Mẹo: Nhấp vào lệnh /make bên trên để tạo video ngay lập tức!</i>")
+            bot.reply_to(message, "\n".join(reply_lines))
+        except Exception as e:
+            logger.error(f"Error in /hunt: {e}")
+            bot.reply_to(message, f"❌ Lỗi khi quét sản phẩm: {str(e)}")
+
+    @bot.message_handler(commands=["make"])
+    def handle_make(message):
+        if not is_authorized(message):
+            return
+
+        parts = message.text.split()
+        if len(parts) < 2:
+            bot.reply_to(message, "⚠️ Vui lòng cung cấp mã sản phẩm. Cú pháp: <code>/make &lt;item_id&gt;</code>")
+            return
+
+        item_id = parts[1].strip()
+        status_msg = bot.reply_to(message, f"⏳ <i>Đã nhận yêu cầu! Đang dựng video cho sản phẩm ID: <code>{item_id}</code>...</i>")
+
+        try:
+            # 1. Product Metadata
+            product = hunter.get_product_by_id(item_id)
+            if not product:
+                # Fallback mock product
+                product = {
+                    "itemId": item_id,
+                    "productName": f"Sản Phẩm Shopee {item_id}",
+                    "price": 149000,
+                    "sales": 3200,
+                    "ratingStar": 4.9,
+                    "commissionRate": 0.12,
+                    "productLink": f"https://shopee.vn/product/123/{item_id}",
+                    "shortLink": hunter.generate_short_link(f"https://shopee.vn/product/123/{item_id}", sub_ids=["telegram_bot"]),
+                    "imageUrls": [
+                        "https://images.unsplash.com/photo-1583863788434-e58a36330cf0?w=800",
+                        "https://images.unsplash.com/photo-1609081219090-a6d8173087ec?w=800"
+                    ],
+                    "highlights": ["Chất lượng cao bền bỉ", "Tiện ích cho cuộc sống hàng ngày"]
+                }
+
+            # 2. Media
+            media_info = fetcher.fetch_media_for_product(product)
+            if media_info.get("type") == "error":
+                bot.edit_message_text(media_info["message"], message.chat.id, status_msg.message_id)
+                return
+
+            # 3. Script
+            script = script_gen.generate_script(product)
+
+            # 4. Render
+            video_path = builder.build_video(product, script, media_info)
+
+            # 5. Send Video
+            caption = notifier.format_caption(product, script_data=script)
+            send_video_with_retry(message.chat.id, video_path, caption)
+
+            notifier.record_processed_item(item_id, product)
+            bot.edit_message_text("✅ <b>Dựng video thành công! Video đã được gửi đến bạn bên dưới.</b>", message.chat.id, status_msg.message_id)
+        except Exception as e:
+            logger.error(f"Error in /make {item_id}: {e}")
+            bot.reply_to(message, f"❌ Lỗi khi tạo video: {str(e)}")
+
+    user_pending_videos = {}
+
+    def _execute_render_pipeline(message, status_msg, product, media_info, user_notes=None):
+        """Unified rendering and delivery pipeline for both URL and uploaded file flows."""
+        try:
+            # Step 3: Generate Script
+            logger.info("Generating high-converting script...")
+            script = script_gen.generate_script(product, user_notes=user_notes)
+
+            # Step 4: Render Video
+            logger.info("Rendering video...")
+            video_path = builder.build_video(product, script, media_info)
+
+            # Step 5: Upload Video to Telegram
+            logger.info("Uploading video to Telegram...")
+            try:
+                bot.edit_message_text(
+                    "📤 <b>Đã render xong video 9:16! Đang tải lên Telegram...</b>",
+                    message.chat.id,
+                    status_msg.message_id
+                )
+            except Exception:
+                pass
+
+            caption = notifier.format_caption(product, script_data=script)
+            send_video_with_retry(message.chat.id, video_path, caption)
+
+            notifier.record_processed_item(product.get("itemId", "custom"), product)
+
+            # Clean up temporary raw videos to save disk space
+            if media_info.get("type") == "video":
+                for v_file in media_info.get("files", []):
+                    try:
+                        if os.path.exists(v_file):
+                            os.remove(v_file)
+                    except Exception:
+                        pass
+
+            bot.edit_message_text(
+                "✅ <b>Hoàn tất 100%! Video chuẩn thuật toán Shopee Video đã sẵn sàng đăng tải.</b>",
+                message.chat.id,
+                status_msg.message_id
+            )
+
+        except Exception as e:
+            logger.error(f"Pipeline error processing request: {e}")
+            err_str = str(e)
+            if "timed out" in err_str.lower() or "timeout" in err_str.lower() or "connection aborted" in err_str.lower():
+                err_msg = (
+                    "⚠️ <b>Video đã dựng xong thành công nhưng đường truyền gửi lên Telegram bị nghẽn (Timeout)!</b>\n\n"
+                    "📁 <i>File video hoàn thiện đã được lưu an toàn tại thư mục <code>output/</code> trên máy tính của bạn.</i>\n"
+                    "💡 <i>Bạn hãy khởi động lại bot hoặc kiểm tra lại đường truyền mạng nhé.</i>"
+                )
+            else:
+                err_msg = f"❌ <b>Đã xảy ra lỗi trong quá trình xử lý:</b>\n<code>{err_str}</code>"
+            bot.edit_message_text(
+                err_msg,
+                message.chat.id,
+                status_msg.message_id
+            )
+
+    def handle_csv_batch(message):
+        """Processes bulk products from Shopee Affiliate Portal CSV file."""
+        status_msg = bot.reply_to(message, "📂 <b>Đang đọc file CSV từ Shopee Affiliate Portal...</b>")
+        try:
+            file_info = bot.get_file(message.document.file_id)
+            csv_bytes = bot.download_file(file_info.file_path)
+
+            try:
+                csv_text = csv_bytes.decode("utf-8-sig")
+            except Exception:
+                csv_text = csv_bytes.decode("utf-8", errors="ignore")
+
+            reader = csv.DictReader(io.StringIO(csv_text))
+            rows = list(reader)
+
+            if not rows:
+                bot.edit_message_text("⚠️ File CSV trống hoặc không đúng định dạng.", message.chat.id, status_msg.message_id)
+                return
+
+            # Identify columns
+            name_col = None
+            link_col = None
+            comm_col = None
+
+            first_row = rows[0]
+            for col in first_row.keys():
+                col_lower = str(col).lower().strip()
+                if any(k in col_lower for k in ["item name", "tên sản phẩm", "product name", "tên hàng", "tên"]):
+                    if not name_col:
+                        name_col = col
+                if any(k in col_lower for k in ["offer link", "link liên kết", "link sản phẩm", "url", "short link", "link"]):
+                    if not link_col:
+                        link_col = col
+                if any(k in col_lower for k in ["commission rate", "hoa hồng", "tỷ lệ hoa hồng", "commission"]):
+                    if not comm_col:
+                        comm_col = col
+
+            if not name_col:
+                cols = list(first_row.keys())
+                name_col = cols[0]
+            if not link_col:
+                cols = list(first_row.keys())
+                link_col = cols[1] if len(cols) > 1 else cols[0]
+
+            products = []
+            for r in rows:
+                p_name = (r.get(name_col) or "").strip()
+                p_link = (r.get(link_col) or "").strip()
+                if not p_name:
+                    continue
+                
+                comm_val = 0.08
+                if comm_col and r.get(comm_col):
+                    try:
+                        clean_num = re.sub(r'[^\d.]', '', str(r[comm_col]))
+                        if clean_num:
+                            comm_val = float(clean_num)
+                            if comm_val > 1.0:
+                                comm_val = comm_val / 100.0
+                    except Exception:
+                        pass
+
+                products.append({
+                    "itemId": f"csv_{abs(hash(p_name)) % 100000000}",
+                    "productName": p_name,
+                    "shortLink": p_link if p_link.startswith("http") else ShopeeHunter.generate_search_link(p_name),
+                    "commissionRate": comm_val,
+                    "price": 0,
+                    "sales": 1200,
+                    "ratingStar": 4.9,
+                    "highlights": [f"Sản phẩm chọn lọc từ danh sách Affiliate: {p_name[:40]}"]
+                })
+
+            if not products:
+                bot.edit_message_text("⚠️ Không tìm thấy sản phẩm hợp lệ trong file CSV.", message.chat.id, status_msg.message_id)
+                return
+
+            # Sort by commission descending to get Top 3
+            products.sort(key=lambda x: x["commissionRate"], reverse=True)
+            top_products = products[:3]
+
+            bot.edit_message_text(
+                f"📊 <b>Đã nhận diện {len(products)} sản phẩm trong file CSV!</b>\n\n"
+                f"🚀 <b>Bắt đầu tự động dựng video cho Top {len(top_products)} sản phẩm tiềm năng nhất:</b>\n" +
+                "\n".join([f"• <b>{p['productName'][:35]}...</b> (Hoa hồng: {p['commissionRate']*100:.1f}%)" for p in top_products]),
+                message.chat.id,
+                status_msg.message_id
+            )
+
+            for idx, prod in enumerate(top_products):
+                item_status = bot.reply_to(
+                    message,
+                    f"⏳ <b>[{idx+1}/{len(top_products)}] Đang tự động săn video review & dựng video:</b>\n"
+                    f"👉 <b>{prod['productName']}</b>"
+                )
+                try:
+                    fetcher.clean_raw_directories()
+                    search_kw = re.sub(r'\[.*?\]|\(.*?\)', '', prod['productName']).strip()
+                    search_kw = search_kw.split(" - ")[0].split(" | ")[0][:40]
+
+                    media_info = fetcher.search_viral_videos(search_kw, max_results=2)
+                    if media_info.get("type") == "error":
+                        media_info = fetcher.fetch_media_for_product(prod)
+
+                    _execute_render_pipeline(message, item_status, prod, media_info, user_notes=f"Sản phẩm hot từ CSV: {search_kw}")
+                    time.sleep(2)
+                except Exception as item_err:
+                    logger.error(f"Error processing CSV item {prod['productName']}: {item_err}")
+                    bot.edit_message_text(f"❌ Lỗi xử lý sản phẩm {idx+1}: {item_err}", message.chat.id, item_status.message_id)
+
+            bot.reply_to(message, "🎉 <b>Đã hoàn thành toàn bộ danh sách dựng video từ file CSV của bạn!</b>")
+
+        except Exception as e:
+            logger.error(f"Error processing CSV file: {e}")
+            bot.edit_message_text(f"❌ Lỗi khi đọc file CSV: {str(e)}", message.chat.id, status_msg.message_id)
+
+    @bot.message_handler(content_types=['video', 'document'])
+    def handle_direct_video_file(message):
+        """Handles video files attached directly in Telegram from phone or computer, or bulk CSV files."""
+        if not is_authorized(message):
+            return
+
+        if message.document and (message.document.file_name or "").lower().endswith(".csv"):
+            handle_csv_batch(message)
+            return
+
+        file_id = None
+        if message.video:
+            file_id = message.video.file_id
+        elif message.document:
+            mime = (message.document.mime_type or "").lower()
+            fname = (message.document.file_name or "").lower()
+            if "video" in mime or fname.endswith(('.mp4', '.mov', '.mkv', '.webm')):
+                file_id = message.document.file_id
+
+        if not file_id:
+            bot.reply_to(message, "⚠️ File đính kèm không phải là định dạng video hợp lệ (MP4/MOV).")
+            return
+
+        status_msg = bot.reply_to(message, "⏳ <i>Đang nhận file video trực tiếp từ Telegram...</i>")
+
+        try:
+            file_info = bot.get_file(file_id)
+            downloaded_bytes = bot.download_file(file_info.file_path)
+
+            fetcher.clean_raw_directories()
+            saved_video_path = os.path.join(fetcher.raw_videos_dir, "telegram_upload.mp4")
+            with open(saved_video_path, "wb") as f:
+                f.write(downloaded_bytes)
+
+            logger.info(f"Saved direct video upload from chat {message.chat.id}: {saved_video_path} ({len(downloaded_bytes)} bytes)")
+
+            # Check if caption contains Shopee link
+            caption_text = message.caption or ""
+            shopee_match = re.search(r'(https?://[^\s]*(?:shopee\.vn|shp\.ee|shope\.ee)[^\s]*)', caption_text)
+
+            if shopee_match:
+                shopee_url = shopee_match.group(1)
+                cleaned_caption = caption_text.replace(shopee_url, "").strip()
+                custom_title = cleaned_caption if len(cleaned_caption) >= 3 else None
+
+                bot.edit_message_text(
+                    "⏳ <b>Đã nhận file video và link Shopee! Đang viết kịch bản AI và dựng video 9:16...</b>",
+                    message.chat.id,
+                    status_msg.message_id
+                )
+
+                product = hunter.resolve_shopee_link(shopee_url, custom_title=custom_title, sub_ids=["telegram_bot"])
+                if product.get("status") == "NEED_CUSTOM_TITLE":
+                    user_pending_videos[str(message.chat.id)] = {
+                        "video_file": saved_video_path,
+                        "shopee_url": shopee_url,
+                        "timestamp": time.time()
+                    }
+                    bot.edit_message_text(
+                        "⚠️ <b>Shopee đang chặn quét tự động link này.</b>\n\n"
+                        "Bạn hãy nhắn lại <b>tên sản phẩm</b> để Bot tiến hành dựng video ngay nhé!",
+                        message.chat.id,
+                        status_msg.message_id
+                    )
+                    return
+
+                media_info = {"type": "video", "files": [saved_video_path]}
+                _execute_render_pipeline(message, status_msg, product, media_info, user_notes=custom_title)
+            else:
+                user_pending_videos[str(message.chat.id)] = {
+                    "video_file": saved_video_path,
+                    "timestamp": time.time()
+                }
+                bot.edit_message_text(
+                    "📥 <b>Đã nhận file video của bạn thành công!</b>\n\n"
+                    "👉 Bây giờ bạn hãy gửi thêm <b>link Shopee</b> của sản phẩm (kèm tên sản phẩm) để Bot tiến hành dựng video ngay nhé!",
+                    message.chat.id,
+                    status_msg.message_id
+                )
+        except Exception as e:
+            logger.error(f"Error handling direct video upload: {e}")
+            bot.edit_message_text(f"❌ Lỗi khi nhận file video: {str(e)}", message.chat.id, status_msg.message_id)
+
+    @bot.message_handler(func=lambda m: True)
+    def handle_direct_links(message):
+        """Auto-detects Shopee and Douyin/TikTok links sent in plain text, or pairs with pending uploaded video."""
+        if not is_authorized(message):
+            return
+
+        text = message.text or ""
+        lines = [line.strip() for line in text.split("\n") if line.strip()]
+
+        # Find URLs
+        shopee_urls: List[str] = []
+        video_urls: List[str] = []
+        notes_lines: List[str] = []
+
+        for line in lines:
+            if re.search(r'https?://[^\s]*(?:shopee\.vn|shp\.ee|shope\.ee)', line):
+                m = re.search(r'(https?://[^\s]+)', line)
+                if m:
+                    shopee_urls.append(m.group(1))
+            elif re.search(r'https?://[^\s]*(?:douyin\.com|tiktok\.com)', line):
+                m = re.search(r'(https?://[^\s]+)', line)
+                if m:
+                    video_urls.append(m.group(1))
+            else:
+                if not line.startswith("/"):
+                    notes_lines.append(line)
+
+        # Check for pending uploaded video from this user
+        pending_video = user_pending_videos.pop(str(message.chat.id), None)
+        direct_video_file = None
+        if pending_video and (time.time() - pending_video.get("timestamp", 0) < 180):
+            if os.path.exists(pending_video["video_file"]):
+                direct_video_file = pending_video["video_file"]
+                if not shopee_urls and pending_video.get("shopee_url"):
+                    shopee_urls = [pending_video["shopee_url"]]
+                logger.info(f"Paired text message with pending uploaded video: {direct_video_file}")
+
+        if not shopee_urls:
+            bot.reply_to(
+                message,
+                "💡 <i>Gợi ý: Hãy gửi kèm ít nhất 1 link sản phẩm Shopee (hoặc dùng <code>/hunt &lt;từ khóa&gt;</code> để tìm).</i>"
+            )
+            return
+
+        shopee_url = shopee_urls[0]
+        user_notes = " ".join(notes_lines).strip() if notes_lines else None
+
+        status_msg = bot.reply_to(
+            message,
+            "⏳ <b>Đã nhận yêu cầu! Đang chuẩn bị video, viết kịch bản và render video 9:16...</b>"
+        )
+
+        try:
+            # Step 1: Resolve Shopee Link & ShortLink (prioritizing custom title if provided)
+            logger.info(f"Resolving Shopee Link: {shopee_url} (custom title: '{user_notes}')")
+            product = hunter.resolve_shopee_link(shopee_url, custom_title=user_notes, sub_ids=["telegram_bot"])
+
+            # If Shopee blocked title extraction and user didn't enter custom title:
+            if product.get("status") == "NEED_CUSTOM_TITLE":
+                if direct_video_file:
+                    user_pending_videos[str(message.chat.id)] = {
+                        "video_file": direct_video_file,
+                        "shopee_url": shopee_url,
+                        "timestamp": time.time()
+                    }
+                bot.edit_message_text(product["message"], message.chat.id, status_msg.message_id)
+                return
+
+            # Step 2: Fetch Media
+            if direct_video_file and os.path.exists(direct_video_file):
+                logger.info(f"Using direct video file: {direct_video_file}")
+                media_info = {"type": "video", "files": [direct_video_file]}
+            else:
+                logger.info(f"Fetching media (found {len(video_urls)} video URLs)...")
+                media_info = fetcher.fetch_media_for_product(product, direct_video_urls=video_urls)
+
+            # If user requested video reviews but all downloads failed:
+            if media_info.get("type") == "error":
+                bot.edit_message_text(media_info["message"], message.chat.id, status_msg.message_id)
+                return
+
+            # Step 3, 4, 5: Execute pipeline
+            _execute_render_pipeline(message, status_msg, product, media_info, user_notes=user_notes)
+
+        except Exception as e:
+            logger.error(f"Pipeline error processing link: {e}")
+            bot.edit_message_text(
+                f"❌ <b>Đã xảy ra lỗi trong quá trình xử lý:</b>\n<code>{str(e)}</code>",
+                message.chat.id,
+                status_msg.message_id
+            )
+
+    def process_pending_updates() -> int:
+        """
+        Fetches all pending messages from authorized chat ID using bot.get_updates(timeout=10),
+        processes each update sequentially (downloads, generates scripts, renders video, delivers back),
+        acknowledges offset with Telegram (offset=last_id + 1), and exits.
+        Designed for GitHub Actions and serverless cron execution.
+        """
+        logger.info("==================================================================")
+        logger.info("⚡ BOT-ONCE MODE: Checking for pending Telegram updates...")
+        logger.info(f"   Authorized Chat ID: {authorized_chat_id or 'ALL (Open)'}")
+        logger.info("==================================================================")
+
+        try:
+            updates = bot.get_updates(timeout=timeout, allowed_updates=["message"])
+            if not updates:
+                logger.info("No pending Telegram updates found in queue. Exiting cleanly.")
+                return 0
+
+            # Filter updates belonging to authorized chat (or all if not restricted)
+            target_updates = []
+            for u in updates:
+                if u.message:
+                    sender_id = str(u.message.chat.id).strip()
+                    if not authorized_chat_id or sender_id == authorized_chat_id:
+                        target_updates.append(u)
+                    else:
+                        logger.warning(f"Skipping unauthorized message from Chat ID: {sender_id}")
+
+            logger.info(f"Retrieved {len(updates)} update(s) ({len(target_updates)} authorized). Processing sequentially...")
+
+            for upd in target_updates:
+                try:
+                    logger.info(f"Processing update {upd.update_id} from chat {upd.message.chat.id}...")
+                    bot.process_new_updates([upd])
+                except Exception as proc_err:
+                    logger.error(f"Error processing update {upd.update_id}: {proc_err}")
+
+            # Acknowledge all retrieved updates with Telegram so they are marked as handled
+            last_id = max(u.update_id for u in updates)
+            bot.get_updates(offset=last_id + 1, limit=1, timeout=1)
+            logger.info(f"Successfully processed queue and marked offset up to {last_id + 1}. Exiting cleanly.")
+            return len(target_updates)
+        except Exception as e:
+            logger.error(f"Error executing bot-once update check: {e}")
+            raise e
+
+    if once:
+        return process_pending_updates()
+
+    logger.info("==================================================================")
+    logger.info("🤖 TELEGRAM BOT LISTENER IS ACTIVE & POLLING FOR COMMANDS...")
+    logger.info(f"   Authorized Chat ID: {authorized_chat_id or 'ALL (Open)'}")
+    logger.info("==================================================================")
+
+    # Infinite resilient polling loop
+    while True:
+        try:
+            bot.infinity_polling(timeout=20, long_polling_timeout=20)
+        except Exception as err:
+            logger.warning(f"Telegram polling exception: {err}. Reconnecting in 5s...")
+            time.sleep(5)
+
+def process_pending_updates(timeout: int = 10) -> int:
+    """Top-level convenience function for bot-once invocation."""
+    return start_bot_listener(once=True, timeout=timeout)
+
+if __name__ == "__main__":
+    start_bot_listener()

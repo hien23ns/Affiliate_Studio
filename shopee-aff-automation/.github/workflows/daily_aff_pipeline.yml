@@ -1,0 +1,90 @@
+name: Shopee Affiliate 24/7 Automation Pipeline
+
+on:
+  schedule:
+    # Runs every 20 minutes automatically 24/7
+    - cron: '*/20 * * * *'
+  workflow_dispatch:
+    inputs:
+      manual_keyword:
+        description: 'Từ khóa sản phẩm cần săn (bỏ trống nếu chỉ kiểm tra bot)'
+        required: false
+        default: ''
+        type: string
+
+concurrency:
+  group: affiliate-automation
+  cancel-in-progress: false
+
+jobs:
+  run-pipeline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install System Dependencies (FFmpeg)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          ffmpeg -version
+
+      - name: Install Python Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          if [ -f "requirements.txt" ]; then
+            pip install -r requirements.txt
+          elif [ -f "shopee-aff-automation/requirements.txt" ]; then
+            pip install -r shopee-aff-automation/requirements.txt
+          fi
+
+      - name: Execute Telegram Bot Once & Process Queue
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          SHOPEE_APP_ID: ${{ secrets.SHOPEE_APP_ID }}
+          SHOPEE_SECRET: ${{ secrets.SHOPEE_SECRET }}
+          EDGE_TTS_VOICE: "vi-VN-HoaiMyNeural"
+          EDGE_TTS_RATE: "+10%"
+        run: |
+          if [ -d "shopee-aff-automation" ] && [ ! -f "main.py" ]; then
+            cd shopee-aff-automation
+          fi
+          
+          # If manual keyword is passed via workflow_dispatch, run hunt pipeline
+          if [ -n "${{ github.event.inputs.manual_keyword }}" ]; then
+            echo "Running manual keyword pipeline for: ${{ github.event.inputs.manual_keyword }}"
+            python main.py --keyword "${{ github.event.inputs.manual_keyword }}"
+          else
+            echo "Running in --bot-once mode to process pending Telegram updates..."
+            python main.py --bot-once
+          fi
+
+      - name: Upload Output Video Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: shopee-affiliate-videos
+          path: |
+            output/*.mp4
+            shopee-aff-automation/output/*.mp4
+          if-no-files-found: ignore
+          retention-days: 3
+
+      - name: Commit & Push Processed History
+        run: |
+          git config --local user.email "github-actions[bot]@users.noreply.github.com"
+          git config --local user.name "github-actions[bot]"
+          git add processed_items.json shopee-aff-automation/processed_items.json || true
+          git diff --staged --quiet || git commit -m "chore: update processed items registry [skip ci]"
+          git push || true

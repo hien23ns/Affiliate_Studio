@@ -1,0 +1,10 @@
+.env
+__pycache__/
+*.pyc
+assets/raw/images/*
+!assets/raw/images/.gitkeep
+assets/raw/videos/*
+!assets/raw/videos/.gitkeep
+output/*
+!output/.gitkeep
+cookies.txt
