@@ -521,117 +521,18 @@ class MediaFetcher:
                     if downloaded_videos:
                         return {"type": "video", "files": downloaded_videos, "source": "tikwm_search"}
         except Exception as e:
-            logger.warning(f"TikWM feed search error: {e}. Engaging yt-dlp fallback search...")
+            logger.warning(f"TikWM feed search error: {e}")
 
-        # Attempt 2: Fallback using fast yt-dlp search
-        logger.info(f"Engaging yt-dlp review video search for: '{clean_kw}' (unaccented: '{clean_kw_no}')...")
-        try:
-            # Focused fast search queries (1-2 queries max for lightning speed & low RAM)
-            search_queries = [
-                f"{clean_kw_no} review shorts",
-                f"{clean_kw} review"
-            ]
-            for query in search_queries:
-                cmd_dump = [
-                    "yt-dlp",
-                    "--dump-json",
-                    "--flat-playlist",
-                    "--default-search", "ytsearch6",
-                    query
-                ]
-                res_dump = subprocess.run(cmd_dump, capture_output=True, text=True, timeout=20)
-                if res_dump.returncode == 0 and res_dump.stdout.strip():
-                    items = []
-                    for line in res_dump.stdout.strip().split("\n"):
-                        if not line.strip():
-                            continue
-                        try:
-                            item_data = json.loads(line)
-                            dur = int(item_data.get("duration") or 0)
-                            items.append((dur, item_data))
-                        except Exception:
-                            continue
-
-                    # Strict Relevance Filter: Video title MUST contain at least one meaningful keyword from the product!
-                    # Prevents unrelated videos (like pet dogs, random vlogs) from ever being downloaded!
-                    kw_tokens = [w.lower() for w in clean_kw_no.split() if len(w) > 2]
-                    relevant_items = []
-                    for dur, it in items:
-                        v_title = (it.get("title") or "").lower()
-                        v_title_no = _strip_accents(v_title)
-                        if any(tok in v_title_no for tok in kw_tokens):
-                            relevant_items.append((dur, it))
-                        else:
-                            logger.info(f"Skipping irrelevant search video: '{it.get('title')}'")
-
-                    if not relevant_items:
-                        logger.warning(f"No video search results closely matched '{clean_kw}'.")
-                        continue
-
-                    # Tier 1: Real vertical shorts (12s to 65s)
-                    valid_items = [(dur, it) for dur, it in relevant_items if 12 <= dur <= 65]
-                    # Tier 2: Shortest available clips (10s to 120s)
-                    if not valid_items:
-                        valid_items = sorted([(dur, it) for dur, it in relevant_items if 10 <= dur <= 120], key=lambda x: x[0])
-                    # Tier 3: Up to 180s max
-                    if not valid_items:
-                        valid_items = sorted([(dur, it) for dur, it in relevant_items if 10 <= dur <= 180], key=lambda x: x[0])
-
-                    for idx, (dur, it) in enumerate(valid_items[:max_results]):
-                        v_url = it.get("url") or it.get("webpage_url")
-                        if v_url:
-                            v_target = os.path.join(self.raw_videos_dir, f"viral_ytdlp_v_{len(downloaded_videos)}.mp4")
-                            dl_cmd = [
-                                "yt-dlp",
-                                "--no-playlist",
-                                "--format", "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/best[ext=mp4]/best",
-                                "--output", v_target,
-                                "--max-filesize", "25M",
-                                "--no-warnings"
-                            ]
-                            # Only trim if video is longer than 65s
-                            if dur > 65:
-                                dl_cmd.extend(["--download-sections", "*00:00:05-00:00:35"])
-                            dl_cmd.append(v_url)
-
-                            dl_res = subprocess.run(dl_cmd, capture_output=True, text=True, timeout=45)
-                            # Retry with loose format if strict format failed
-                            if dl_res.returncode != 0 or not self.is_valid_video_file(v_target):
-                                dl_cmd_loose = [
-                                    "yt-dlp",
-                                    "--no-playlist",
-                                    "--format", "bestvideo+bestaudio/best",
-                                    "--output", v_target,
-                                    "--max-filesize", "25M",
-                                    "--no-warnings"
-                                ]
-                                if dur > 65:
-                                    dl_cmd_loose.extend(["--download-sections", "*00:00:05-00:00:35"])
-                                dl_cmd_loose.append(v_url)
-                                dl_res = subprocess.run(dl_cmd_loose, capture_output=True, text=True, timeout=45)
-
-                            if dl_res.returncode == 0 and self.is_valid_video_file(v_target):
-                                logger.info(f"Downloaded review video via yt-dlp search: {v_target} ({os.path.getsize(v_target)} bytes)")
-                                downloaded_videos.append(v_target)
-                                if len(downloaded_videos) >= max_results:
-                                    break
-                if downloaded_videos:
-                    break
-        except Exception as yte:
-            logger.warning(f"yt-dlp search error: {yte}")
-
-        if downloaded_videos:
-            return {"type": "video", "files": downloaded_videos, "source": "ytdlp_search"}
-
-        # Fallback to authentic high-resolution product photos from Shopee CDN via Bing Image Search
-        logger.info(f"Video clips unavailable for '{clean_kw}'. Sourcing authentic product photos from Shopee...")
+        # Sourcing authentic high-resolution product photos directly from Shopee CDN
+        # Guarantees 100% product consistency (exact model/photos, zero irrelevant videos/dogs/quotes)
+        logger.info(f"Sourcing authentic product photos from Shopee CDN for '{clean_kw}'...")
         real_images = self.search_and_download_product_images(clean_kw, item_id="viral_search", max_count=5)
         if real_images:
             return {"type": "images", "files": real_images, "source": "product_photos_search"}
 
         return {
             "type": "error",
-            "message": f"Không tìm thấy video review phù hợp cho từ khóa '{clean_kw}'. Bạn hãy gửi link video review TikTok/Douyin hoặc gửi thẳng file video nhé!"
+            "message": f"Không tìm thấy ảnh hoặc video review phù hợp cho từ khóa '{clean_kw}'."
         }
 
 if __name__ == "__main__":
