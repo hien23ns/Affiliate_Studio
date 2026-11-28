@@ -485,7 +485,8 @@ def start_bot_listener(once: bool = False, session_minutes: int = 0, timeout: in
                 comm_val = 0.08
                 if comm_col and r.get(comm_col):
                     try:
-                        clean_num = re.sub(r'[^\d.]', '', str(r[comm_col]))
+                        clean_comm_str = str(r[comm_col]).replace(",", ".").strip()
+                        clean_num = re.sub(r'[^\d.]', '', clean_comm_str)
                         if clean_num:
                             comm_val = float(clean_num)
                             if comm_val > 1.0:

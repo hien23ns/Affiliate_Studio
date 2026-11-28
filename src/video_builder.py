@@ -569,10 +569,16 @@ class VideoBuilder:
                 shutil.copy(srt_file, dest_srt)
 
             # Sleek Top Badge & Translucent Cinema Tint (Never block faces or product)
-            font_param = "fontfile='C\\:/Windows/Fonts/arialbd.ttf'" if os.path.exists("C:/Windows/Fonts/arialbd.ttf") else "font=Arial"
+            if os.path.exists("C:/Windows/Fonts/arialbd.ttf"):
+                font_param = "fontfile='C\\:/Windows/Fonts/arialbd.ttf':"
+            elif os.path.exists("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"):
+                font_param = "fontfile='/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf':"
+            else:
+                font_param = ""
+
             header_box = (
                 "drawbox=y=85:x=(iw-360)/2:w=360:h=42:color=black@0.65:t=fill,"
-                f"drawtext=text='DEAL HOT SHOPEE':{font_param}:fontsize=22:fontcolor=yellow:x=(w-text_w)/2:y=96"
+                f"drawtext=text='DEAL HOT SHOPEE':{font_param}fontsize=22:fontcolor=yellow:x=(w-text_w)/2:y=96"
             )
             # Soft translucent lower-third tint (40% opacity, 210px height) - video remains visible, no harsh black voids!
             lower_ribbon = "drawbox=y=1460:x=0:w=iw:h=210:color=black@0.40:t=fill"
@@ -586,24 +592,24 @@ class VideoBuilder:
                 f"Outline=3.8,Shadow=1.8,Alignment=2,MarginV=46'"
             )
 
-            # Anti-reup visual transform: speed 1.04x + subtle zoom 1.12x + compact top badge + translucent tint + hardsubs
-            vf_final = f"setpts=PTS/1.04,scale=1.12*1080:-1,crop=1080:1920,{header_box},{lower_ribbon},{sub_filter}"
+            # Anti-reup visual transform: speed 1.04x + exact even integer scale 1208x2148 + crop 1080x1920 + top badge + tint + hardsubs
+            vf_final = f"setpts=PTS/1.04,scale=1208:2148,crop=1080:1920,{header_box},{lower_ribbon},{sub_filter}"
 
             inputs = ["-i", visual_mp4, "-i", voice_file]
 
             if bgm_file and os.path.exists(bgm_file):
-                logger.info(f"Mixing professional background music: {bgm_file} at 10% volume with broadcast loudness normalization.")
+                logger.info(f"Mixing professional background music: {bgm_file} at 10% volume.")
                 inputs.extend(["-stream_loop", "-1", "-i", bgm_file])
                 filter_complex = (
                     f"[0:v]{vf_final}[vout];"
-                    f"[1:a]atempo=1.04,volume=1.3,loudnorm=I=-14:LRA=7:TP=-1.5[voice];"
+                    f"[1:a]atempo=1.04,volume=1.35[voice];"
                     f"[2:a]volume=0.10[bgm];"
-                    f"[voice][bgm]amix=inputs=2:duration=first:dropout_transition=2[aout]"
+                    f"[voice][bgm]amix=inputs=2:duration=first:dropout_transition=0[aout]"
                 )
             else:
                 filter_complex = (
                     f"[0:v]{vf_final}[vout];"
-                    f"[1:a]atempo=1.04,loudnorm=I=-14:LRA=7:TP=-1.5[aout]"
+                    f"[1:a]atempo=1.04,volume=1.35[aout]"
                 )
 
             final_cmd = [
@@ -628,8 +634,9 @@ class VideoBuilder:
             # Execute with cwd=temp_dir so relative subtitles path works seamlessly on both Windows and Linux
             res = subprocess.run(final_cmd, cwd=temp_dir, capture_output=True, text=True)
             if res.returncode != 0:
-                logger.error(f"FFmpeg render error: {res.stderr}")
-                raise RuntimeError(f"FFmpeg failed with exit code {res.returncode}")
+                clean_err = res.stderr[-400:] if res.stderr else "Unknown error"
+                logger.error(f"FFmpeg render error: {clean_err}")
+                raise RuntimeError(f"FFmpeg failed with exit code {res.returncode}: {clean_err}")
 
             if not os.path.exists(final_output) or os.path.getsize(final_output) < 50000:
                 raise RuntimeError("Rendered video file is missing or corrupted.")
