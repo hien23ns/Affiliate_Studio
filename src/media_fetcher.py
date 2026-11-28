@@ -440,6 +440,14 @@ class MediaFetcher:
         logger.info(f"Searching viral review videos for keyword: '{clean_kw}'...")
         downloaded_videos: List[str] = []
 
+        import unicodedata
+        def _strip_accents(s: str) -> str:
+            nfkd = unicodedata.normalize('NFKD', s)
+            return ''.join([c for c in nfkd if not unicodedata.combining(c)]).replace('đ', 'd').replace('Đ', 'D')
+
+        clean_kw_no = _strip_accents(clean_kw)
+        kw_tokens = [w.lower() for w in clean_kw_no.split() if len(w) > 2]
+
         # Attempt 1: TikWM feed/search endpoint
         try:
             api_url = "https://www.tikwm.com/api/feed/search"
@@ -471,6 +479,16 @@ class MediaFetcher:
                     if not candidate_videos:
                         candidate_videos = [v for v in raw_videos if 10 <= int(v.get("duration", 0)) <= 60]
 
+                    # Strict Relevance Filter on TikWM: Must match product keywords in title
+                    relevant_tikwm = []
+                    for v in candidate_videos:
+                        v_title = _strip_accents((v.get("title") or "").lower())
+                        if any(tok in v_title for tok in kw_tokens):
+                            relevant_tikwm.append(v)
+                        else:
+                            logger.info(f"Skipping TikWM video with mismatch title: '{v.get('title')}'")
+                    candidate_videos = relevant_tikwm
+
                     # Sort by digg_count (likes) descending
                     candidate_videos.sort(key=lambda x: int(x.get("digg_count", 0)), reverse=True)
 
@@ -492,7 +510,7 @@ class MediaFetcher:
                                 if vr.status_code == 200:
                                     with open(target_file, "wb") as f:
                                         for chunk in vr.iter_content(chunk_size=65536):
-                                            if chunk:
+                                             if chunk:
                                                 f.write(chunk)
                                     if self.is_valid_video_file(target_file):
                                         logger.info(f"Downloaded viral TikTok video [{idx+1}]: {target_file}")
@@ -506,12 +524,6 @@ class MediaFetcher:
             logger.warning(f"TikWM feed search error: {e}. Engaging yt-dlp fallback search...")
 
         # Attempt 2: Fallback using fast yt-dlp search
-        import unicodedata
-        def _strip_accents(s: str) -> str:
-            nfkd = unicodedata.normalize('NFKD', s)
-            return ''.join([c for c in nfkd if not unicodedata.combining(c)]).replace('đ', 'd').replace('Đ', 'D')
-
-        clean_kw_no = _strip_accents(clean_kw)
         logger.info(f"Engaging yt-dlp review video search for: '{clean_kw}' (unaccented: '{clean_kw_no}')...")
         try:
             # Focused fast search queries (1-2 queries max for lightning speed & low RAM)
@@ -540,14 +552,30 @@ class MediaFetcher:
                         except Exception:
                             continue
 
+                    # Strict Relevance Filter: Video title MUST contain at least one meaningful keyword from the product!
+                    # Prevents unrelated videos (like pet dogs, random vlogs) from ever being downloaded!
+                    kw_tokens = [w.lower() for w in clean_kw_no.split() if len(w) > 2]
+                    relevant_items = []
+                    for dur, it in items:
+                        v_title = (it.get("title") or "").lower()
+                        v_title_no = _strip_accents(v_title)
+                        if any(tok in v_title_no for tok in kw_tokens):
+                            relevant_items.append((dur, it))
+                        else:
+                            logger.info(f"Skipping irrelevant search video: '{it.get('title')}'")
+
+                    if not relevant_items:
+                        logger.warning(f"No video search results closely matched '{clean_kw}'.")
+                        continue
+
                     # Tier 1: Real vertical shorts (12s to 65s)
-                    valid_items = [(dur, it) for dur, it in items if 12 <= dur <= 65]
-                    # Tier 2: Shortest available clips (10s to 180s)
+                    valid_items = [(dur, it) for dur, it in relevant_items if 12 <= dur <= 65]
+                    # Tier 2: Shortest available clips (10s to 120s)
                     if not valid_items:
-                        valid_items = sorted([(dur, it) for dur, it in items if 10 <= dur <= 180], key=lambda x: x[0])
-                    # Tier 3: Any clip under 300s
+                        valid_items = sorted([(dur, it) for dur, it in relevant_items if 10 <= dur <= 120], key=lambda x: x[0])
+                    # Tier 3: Up to 180s max
                     if not valid_items:
-                        valid_items = sorted([(dur, it) for dur, it in items if 10 <= dur <= 300], key=lambda x: x[0])
+                        valid_items = sorted([(dur, it) for dur, it in relevant_items if 10 <= dur <= 180], key=lambda x: x[0])
 
                     for idx, (dur, it) in enumerate(valid_items[:max_results]):
                         v_url = it.get("url") or it.get("webpage_url")

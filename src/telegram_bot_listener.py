@@ -165,12 +165,14 @@ def start_bot_listener(once: bool = False, session_minutes: int = 0, timeout: in
         if len(parts) < 2 or not parts[1].strip():
             bot.reply_to(
                 message,
-                "💡 <b>Cách dùng lệnh /auto:</b>\n"
-                "👉 <code>/auto &lt;từ khóa sản phẩm&gt;</code> (Tự tìm video & tạo link)\n"
-                "👉 <code>/auto &lt;link Shopee&gt;</code> (Lấy đúng sản phẩm & săn video review tương ứng)\n"
-                "👉 <code>/auto &lt;từ khóa&gt; &lt;link Shopee&gt;</code>\n\n"
-                "<i>Ví dụ: <code>/auto quạt cầm tay mini</code> hoặc <code>/auto https://s.shopee.vn/2VtcqzmZNQ</code></i>\n"
-                "⚡ Bot sẽ tự săn video review viral, viết kịch bản, tạo caption & hashtag riêng và dựng video 9:16 hoàn chỉnh!"
+                "💡 <b>Cách dùng lệnh /auto:</b>\n\n"
+                "👉 <b>Cách 1 (Chuẩn hoa hồng 100%):</b> Gửi link Shopee kèm tên sản phẩm:\n"
+                "<code>/auto &lt;link_shopee&gt; &lt;tên sản phẩm&gt;</code>\n"
+                "<i>Ví dụ: <code>/auto https://s.shopee.vn/2VtcqzmZNQ Áo khoác Coolmate</code></i>\n\n"
+                "👉 <b>Cách 2 (Tìm nhanh theo từ khóa):</b>\n"
+                "<code>/auto &lt;từ khóa sản phẩm&gt;</code>\n"
+                "<i>Ví dụ: <code>/auto tai nghe bluetooth không dây</code> hoặc <code>/auto áo croptop</code></i>\n\n"
+                "⚡ Bot sẽ tự săn video review hoặc ảnh thật Shopee, viết kịch bản AI và dựng video 9:16 hoàn chỉnh!"
             )
             return
 
@@ -196,7 +198,7 @@ def start_bot_listener(once: bool = False, session_minutes: int = 0, timeout: in
 
                     status_msg = bot.reply_to(
                         message,
-                        "🔍 <b>[Tự Động Hóa] Đang bóc tách link Shopee và săn video review viral tương ứng...</b>"
+                        "🔍 <b>[Tự Động Hóa] Đang bóc tách link Shopee và săn media sản phẩm...</b>"
                     )
 
                     product = hunter.resolve_shopee_link(shopee_url, custom_title=custom_title, sub_ids=["telegram_bot"])
@@ -210,56 +212,47 @@ def start_bot_listener(once: bool = False, session_minutes: int = 0, timeout: in
                     clean_kw = clean_kw.split(" - ")[0].split(" | ")[0][:35]
                 else:
                     keyword = raw_input
+                    clean_kw = keyword.strip()
                     status_msg = bot.reply_to(
                         message,
-                        f"🔍 <b>[Tự Động Hóa] Đang săn video review viral cho:</b> '<code>{keyword}</code>'..."
+                        f"🔍 <b>[Tự Động Hóa] Đang săn video review / ảnh thật Shopee cho:</b> '<code>{clean_kw}</code>'..."
                     )
 
-                    # Check sample_products.json for pre-verified products matching keyword
-                    matched_prod = None
-                    sample_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "sample_products.json")
-                    if os.path.exists(sample_path):
-                        try:
-                            with open(sample_path, "r", encoding="utf-8") as sf:
-                                samples = json.load(sf)
-                                for sp in samples:
-                                    sp_name = sp.get("productName", "").lower()
-                                    if any(w in sp_name for w in keyword.lower().split() if len(w) > 2):
-                                        matched_prod = sp
-                                        break
-                        except Exception:
-                            pass
+                    search_link = ShopeeHunter.generate_search_link(clean_kw)
+                    product = {
+                        "itemId": f"auto_{int(time.time())}",
+                        "productName": clean_kw.title(),
+                        "price": 0,
+                        "sales": 1800,
+                        "commissionRate": 0.12,
+                        "ratingStar": 4.9,
+                        "shortLink": search_link,
+                        "highlights": [
+                            f"Tiện ích thông minh cho {clean_kw}",
+                            "Thiết kế nhỏ gọn, độ bền cao, nhiều lượt đánh giá 5 sao"
+                        ]
+                    }
 
-                    if matched_prod:
-                        product = dict(matched_prod)
-                        product["itemId"] = f"auto_{int(time.time())}"
-                    else:
-                        search_link = ShopeeHunter.generate_search_link(keyword)
-                        product = {
-                            "itemId": f"auto_{int(time.time())}",
-                            "productName": keyword.title(),
-                            "price": 0,
-                            "sales": 1800,
-                            "commissionRate": 0.12,
-                            "ratingStar": 4.9,
-                            "shortLink": search_link,
-                            "highlights": [
-                                f"Tiện ích thông minh cho {keyword}",
-                                "Thiết kế nhỏ gọn, độ bền cao, nhiều lượt đánh giá 5 sao"
-                            ]
-                        }
-                    clean_kw = keyword
-
-                # Hunt single best viral video (max_results=1) to ensure 100% product consistency across all scenes
+                # Hunt single best viral video (max_results=1) or authentic Shopee product photos
                 media_info = fetcher.search_viral_videos(clean_kw, max_results=1)
 
                 if media_info.get("type") == "error":
-                    logger.warning(f"Video search yielded no clips for '{clean_kw}'. Falling back to dynamic slideshow...")
+                    logger.warning(f"Video search yielded no clips for '{clean_kw}'. Falling back to authentic product photos...")
                     media_info = fetcher.fetch_media_for_product(product)
 
+                if media_info.get("type") == "video":
+                    progress_text = (
+                        "🎬 <b>Đã săn được video review viral đúng sản phẩm!</b>\n"
+                        "✍️ Đang viết kịch bản AI, tạo Caption & Hashtags và render video chuẩn CapCut Studio..."
+                    )
+                else:
+                    progress_text = (
+                        "📸 <b>Đã tải bộ ảnh sản phẩm chính hãng từ Shopee!</b>\n"
+                        "✍️ Đang tạo video chuyển cảnh Ken Burns, kịch bản AI & lồng tiếng..."
+                    )
+
                 bot.edit_message_text(
-                    f"🎬 <b>Đã săn được video review viral đồng nhất!</b>\n"
-                    f"✍️ Đang viết kịch bản AI, tạo Caption & Hashtags và render video chuẩn CapCut Studio...",
+                    progress_text,
                     message.chat.id,
                     status_msg.message_id
                 )

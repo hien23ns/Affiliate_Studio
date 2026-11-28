@@ -123,13 +123,19 @@ class ShopeeHunter:
         """
         Calls GraphQL mutation generateShortLink to attach tracking subIds.
         Defaults subIds to ["shopee_video_ai"].
+        Never generates fake /mock_ links that 404!
         """
+        if not offer_link or not offer_link.strip():
+            return "https://shopee.vn"
+
+        cleaned_link = offer_link.strip()
+
         if sub_ids is None:
             sub_ids = ["shopee_video_ai"]
 
         if self.mock_mode:
-            clean_hash = hashlib.md5(offer_link.encode("utf-8")).hexdigest()[:8]
-            return f"https://s.shopee.vn/mock_{clean_hash}"
+            # Preserve user's real product / affiliate link directly!
+            return cleaned_link
 
         mutation = """
         mutation generateShortLink($input: GenerateShortLinkInput!) {
@@ -242,12 +248,11 @@ class ShopeeHunter:
             return {
                 "status": "NEED_CUSTOM_TITLE",
                 "message": (
-                    "⚠️ <b>Shopee đang chặn quét tự động link này.</b>\n\n"
-                    "Bạn hãy gửi lại tin nhắn kèm <b>tên sản phẩm</b> ở dòng dưới nhé!\n\n"
-                    "<i>Ví dụ:</i>\n"
-                    f"<code>{raw_link.strip()}</code>\n"
-                    "<code>https://vt.tiktok.com/...</code>\n"
-                    "<code>Áo khoác Daily Wear chống nước Coolmate</code>"
+                    "⚠️ <b>Shopee đang mã hóa link này nên bot chưa nhận diện được tên sản phẩm.</b>\n\n"
+                    "👉 Bạn hãy gửi lại lệnh kèm <b>tên sản phẩm</b> để nhận 100% hoa hồng nhé:\n\n"
+                    f"<code>/auto {raw_link.strip()} &lt;Tên sản phẩm&gt;</code>\n\n"
+                    f"<i>Ví dụ:</i>\n"
+                    f"<code>/auto {raw_link.strip()} Áo khoác chống nước Coolmate</code>"
                 )
             }
 
