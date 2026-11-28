@@ -1,15 +1,20 @@
 name: Shopee Affiliate 24/7 Automation Pipeline
 
 on:
-  # Schedule disabled to prevent conflict with 24/7 continuous Render.com bot
-  # schedule:
-  #   - cron: '*/20 * * * *'
+  schedule:
+    # Runs automatically every 15 minutes 24/7
+    - cron: '*/15 * * * *'
   workflow_dispatch:
     inputs:
       manual_keyword:
-        description: 'Từ khóa sản phẩm cần săn (bỏ trống nếu chỉ kiểm tra bot)'
+        description: 'Từ khóa sản phẩm cần săn (bỏ trống để chạy bot tự động)'
         required: false
         default: ''
+        type: string
+      session_minutes:
+        description: 'Số phút giữ bot lắng nghe thời gian thực (mặc định 14 phút)'
+        required: false
+        default: '14'
         type: string
 
 concurrency:
@@ -48,7 +53,21 @@ jobs:
             pip install -r shopee-aff-automation/requirements.txt
           fi
 
-      - name: Execute Telegram Bot Once & Process Queue
+      - name: Check Required GitHub Secrets
+        run: |
+          if [ -z "${{ secrets.TELEGRAM_BOT_TOKEN }}" ]; then
+            echo "::error::❌ THIẾU SECRET: TELEGRAM_BOT_TOKEN chưa được cài đặt trong GitHub Settings -> Secrets -> Actions!"
+            exit 1
+          fi
+          if [ -z "${{ secrets.TELEGRAM_CHAT_ID }}" ]; then
+            echo "::warning::⚠️ CHƯA CÓ TELEGRAM_CHAT_ID: Bot sẽ cho phép tất cả tin nhắn gửi đến."
+          fi
+          if [ -z "${{ secrets.GEMINI_API_KEY }}" ]; then
+            echo "::warning::⚠️ CHƯA CÓ GEMINI_API_KEY: Bot sẽ chạy ở chế độ Dynamic Script Fallback."
+          fi
+          echo "✅ GitHub Secrets check passed."
+
+      - name: Execute Telegram Bot Session & Process Queue
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -64,11 +83,15 @@ jobs:
           
           # If manual keyword is passed via workflow_dispatch, run hunt pipeline
           if [ -n "${{ github.event.inputs.manual_keyword }}" ]; then
-            echo "Running manual keyword pipeline for: ${{ github.event.inputs.manual_keyword }}"
+            echo "🚀 Chạy pipeline săn deal cho từ khóa: ${{ github.event.inputs.manual_keyword }}"
             python main.py --keyword "${{ github.event.inputs.manual_keyword }}"
           else
-            echo "Running in --bot-once mode to process pending Telegram updates..."
-            python main.py --bot-once
+            SESSION_MINS="${{ github.event.inputs.session_minutes }}"
+            if [ -z "$SESSION_MINS" ]; then
+              SESSION_MINS="14"
+            fi
+            echo "🤖 Khởi động Bot Session lắng nghe trong $SESSION_MINS phút..."
+            python main.py --bot-session $SESSION_MINS
           fi
 
       - name: Upload Output Video Artifacts

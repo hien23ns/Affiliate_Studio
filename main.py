@@ -89,6 +89,7 @@ def main():
     parser = argparse.ArgumentParser(description="Shopee Affiliate Autonomous Video Engine")
     parser.add_argument("--bot", action="store_true", help="Start continuous interactive 2-way Telegram Bot listener")
     parser.add_argument("--bot-once", action="store_true", help="Process pending Telegram updates once and exit (for GitHub Actions / Cron)")
+    parser.add_argument("--bot-session", type=int, default=0, help="Listen for N minutes continuously then exit (for GitHub Actions)")
     parser.add_argument("--mock", action="store_true", help="Force mock mode using sample_products.json")
     parser.add_argument("--keyword", type=str, default=None, help="Target search keyword")
     parser.add_argument("--url", type=str, default=None, help="Direct Shopee product URL to build video for")
@@ -103,6 +104,9 @@ def main():
     elif args.bot_once:
         from src.telegram_bot_listener import start_bot_listener
         start_bot_listener(once=True)
+    elif args.bot_session > 0:
+        from src.telegram_bot_listener import start_bot_listener
+        start_bot_listener(session_minutes=args.bot_session)
     else:
         run_pipeline(
             mock_mode=args.mock,

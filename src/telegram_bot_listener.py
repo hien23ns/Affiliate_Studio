@@ -30,14 +30,15 @@ from src.telegram_notifier import TelegramNotifier
 
 logger = logging.getLogger("TelegramBotListener")
 
-def start_bot_listener(once: bool = False, timeout: int = 10):
+def start_bot_listener(once: bool = False, session_minutes: int = 0, timeout: int = 10):
     """
     Module 6: Interactive 2-Way Telegram Bot Controller.
     - Security: Authenticates sender against TELEGRAM_CHAT_ID.
     - Continuous Mode: infinity_polling() for real-time local listening.
     - Bot-Once Mode (once=True): Fetches pending updates, processes them sequentially,
       acknowledges read receipt with Telegram (offset=last_id + 1), and exits.
-      Perfect for 24/7 automation via GitHub Actions or Cron.
+    - Bot-Session Mode (session_minutes > 0): Polls in real time for N minutes then exits cleanly.
+      Ideal for GitHub Actions 24/7 automation!
     """
     load_dotenv()
     bot_token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
@@ -767,8 +768,69 @@ def start_bot_listener(once: bool = False, timeout: int = 10):
             logger.error(f"Error executing bot-once update check: {e}")
             raise e
 
+    def process_session_updates(duration_mins: int) -> int:
+        """
+        Polls for pending and incoming Telegram messages in real time for duration_mins.
+        Provides instant 2-second responses during the GitHub Actions job run.
+        """
+        logger.info("==================================================================")
+        logger.info(f"⚡ BOT-SESSION MODE: Listening in real-time for {duration_mins} minute(s)...")
+        logger.info(f"   Authorized Chat ID: {authorized_chat_id or 'ALL (Open)'}")
+        logger.info("==================================================================")
+
+        end_time = time.time() + (duration_mins * 60)
+        total_processed = 0
+        current_offset = None
+
+        while time.time() < end_time:
+            remaining = int(end_time - time.time())
+            try:
+                poll_timeout = min(10, max(2, remaining))
+                kwargs = {"timeout": poll_timeout, "allowed_updates": ["message"]}
+                if current_offset is not None:
+                    kwargs["offset"] = current_offset
+
+                updates = bot.get_updates(**kwargs)
+                if not updates:
+                    time.sleep(1)
+                    continue
+
+                target_updates = []
+                for u in updates:
+                    if u.message:
+                        sender_id = str(u.message.chat.id).strip()
+                        if not authorized_chat_id or sender_id == authorized_chat_id:
+                            target_updates.append(u)
+                        else:
+                            logger.warning(f"Skipping unauthorized message from Chat ID: {sender_id}")
+
+                if target_updates:
+                    logger.info(f"Retrieved {len(updates)} update(s) ({len(target_updates)} authorized). Processing sequentially...")
+                    for upd in target_updates:
+                        try:
+                            logger.info(f"Processing update {upd.update_id} from chat {upd.message.chat.id}...")
+                            bot.process_new_updates([upd])
+                            total_processed += 1
+                        except Exception as proc_err:
+                            logger.error(f"Error processing session update {upd.update_id}: {proc_err}")
+
+                # Acknowledge offset with Telegram
+                last_id = max(u.update_id for u in updates)
+                current_offset = last_id + 1
+                bot.get_updates(offset=current_offset, limit=1, timeout=1)
+
+            except Exception as poll_err:
+                logger.warning(f"Session polling exception: {poll_err}. Retrying in 3s...")
+                time.sleep(3)
+
+        logger.info(f"Session completed cleanly after {duration_mins} minutes. Total processed: {total_processed}. Exiting.")
+        return total_processed
+
     if once:
         return process_pending_updates()
+
+    if session_minutes > 0:
+        return process_session_updates(session_minutes)
 
     logger.info("==================================================================")
     logger.info("🤖 TELEGRAM BOT LISTENER IS ACTIVE & POLLING FOR COMMANDS...")
