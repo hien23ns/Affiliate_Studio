@@ -24,6 +24,18 @@ class ScriptResult(dict):
     def __str__(self) -> str:
         return self.get("voice_script", "")
 
+    @property
+    def voice_script(self) -> str:
+        return self.get("voice_script", "")
+
+    @property
+    def viral_caption(self) -> str:
+        return self.get("viral_caption", "")
+
+    @property
+    def hashtags(self) -> List[str]:
+        return self.get("hashtags", [])
+
 def sanitize_for_tts(text: str) -> str:
     """
     Sanitizes script text for speech synthesis (Edge-TTS / gTTS):
