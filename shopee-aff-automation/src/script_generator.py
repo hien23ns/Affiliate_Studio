@@ -242,10 +242,16 @@ BẮT BUỘC TRẢ VỀ DUY NHẤT MỘT ĐỐI TƯỢNG JSON HỢP LỆ GỒM �
         Natural KOC vocabulary, 55-68 words (20-25s).
         """
         name = product.get("productName", "món đồ tiện lợi này")
-        # Simplify product name for voice
-        short_name = name.split(" - ")[0].split(" | ")[0]
-        if len(short_name) > 30:
-            short_name = short_name[:30]
+        # Simplify product name for natural speech without truncating words
+        short_name = name.split(" - ")[0].split(" | ")[0].strip()
+        if len(short_name) > 35:
+            words = short_name.split()
+            short_name = ""
+            for w in words:
+                if len(short_name) + len(w) + 1 <= 35:
+                    short_name = f"{short_name} {w}".strip()
+                else:
+                    break
 
         price = product.get("price", 0)
         formatted_price = f"{price:,} đồng" if (price and price > 1000) else "mức giá cực kỳ hời"
@@ -255,17 +261,35 @@ BẮT BUỘC TRẢ VỀ DUY NHẤT MỘT ĐỐI TƯỢNG JSON HỢP LỆ GỒM �
         feature_1 = highlights[0] if len(highlights) > 0 else "thiết kế thông minh tiện lợi"
         feature_2 = highlights[1] if len(highlights) > 1 else "độ hoàn thiện cực kỳ bền bỉ"
         
-        # Category-aware pain-point hook with KOC tone
-        if "sạc" in name.lower() or "công nghệ" in category.lower():
+        # Category-aware pain-point hook with natural KOC tone
+        name_low = name.lower()
+        cat_low = category.lower()
+
+        if any(k in name_low for k in ["ốp", "case", "phone", "điện thoại"]):
+            hook = f"Mấy ông xài điện thoại thì nhất định phải nghía qua mẫu ốp lưng {short_name} siêu đỉnh này nha!"
+            viral_caption = "Ốp lưng vừa đẹp vừa bảo vệ máy chống sốc cực tốt! Giá siêu hời bấm góc trái săn deal nha 👇"
+        elif any(k in name_low for k in ["ba kích", "rượu", "dược liệu", "thảo dược", "sâm"]):
+            hook = f"Bác nào thích đồ ngâm thảo dược chuẩn vị thì dừng lại ba giây xem ngay {short_name} nhé!"
+            viral_caption = "Hàng loại 1 chuẩn xịn đậm vị! Giá ưu đãi tận gốc bấm góc trái rinh ngay nha 👇"
+        elif any(k in name_low for k in ["túi", "balo", "bag", "ví"]):
+            hook = f"Hội chị em mê túi xách đẹp thì nhất định không được bỏ qua mẫu {short_name} sang xịn mịn này!"
+            viral_caption = "Form túi cực đẹp diện đi làm hay đi chơi đều xinh! Bấm góc trái xem ngay nha 👇"
+        elif any(k in name_low for k in ["kính", "mắt kính", "eyewear"]):
+            hook = f"Ai hay đi nắng hoặc ngồi máy tính nhiều thì tham khảo ngay em {short_name} chống tia UV này nhé!"
+            viral_caption = "Kính mát chống lóa form ôm cực tôn mặt! Xem ngay kẻo lỡ deal nha 👇"
+        elif any(k in name_low for k in ["đồ tập", "yoga", "gym", "active"]):
+            hook = f"Chị em đi tập gym yoga đang tìm đồ co giãn tôn dáng thì xem ngay {short_name} nha!"
+            viral_caption = "Chất vải co giãn bốn chiều cực êm thoáng mát! Bấm góc trái rinh deal hời nha 👇"
+        elif "sạc" in name_low or "công nghệ" in cat_low:
             hook = "Mấy ông xem này, ai đang dùng dây sạc hay đứt gãy thì xem ngay chiếc này!"
             viral_caption = f"Cứu cánh cho ai dùng điện thoại mà dây sạc hay hỏng đứt! Tiện cực kỳ bấm giỏ hàng nha 👇"
-        elif "áo" in name.lower() or "quần" in name.lower() or "thời trang" in category.lower():
-            hook = "Mấy bạn xem này, mặc lên form dáng vừa chuẩn lại cực kỳ thoải mái luôn!"
+        elif "áo" in name_low or "quần" in name_low or "thời trang" in cat_low:
+            hook = f"Mấy bạn xem này, chiếc {short_name} mặc lên form dáng vừa chuẩn lại cực kỳ thoải mái luôn!"
             viral_caption = f"Form dáng cực chuẩn mà chất vải mặc nhẹ tênh thoáng mát! Xem ngay kẻo lỡ deal nha 👇"
-        elif "nồi" in name.lower() or "gia dụng" in category.lower():
+        elif "nồi" in name_low or "gia dụng" in cat_low:
             hook = "Ai đang chuẩn bị sắm đồ gia dụng thì dừng lại ba giây xem ngay món này!"
             viral_caption = f"Món đồ gia dụng chân ái giúp việc nhà nhàn tênh! Bấm vào giỏ hàng săn voucher ngay nha 👇"
-        elif "hút bụi" in name.lower() or "vệ sinh" in category.lower():
+        elif "hút bụi" in name_low or "vệ sinh" in cat_low:
             hook = "Dọn nhà vất vả mất cả tiếng thì phải nghía ngay món bảo bối này nhé!"
             viral_caption = f"Dọn sạch mọi ngóc ngách trong 5 phút! Giá đang cực hời bấm ngay góc trái nhé 👇"
         else:

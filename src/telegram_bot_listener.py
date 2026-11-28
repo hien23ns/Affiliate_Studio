@@ -449,12 +449,13 @@ def start_bot_listener(once: bool = False, session_minutes: int = 0, timeout: in
             first_row = rows[0]
             for col in first_row.keys():
                 col_lower = str(col).lower().strip()
-                if any(k in col_lower for k in ["item name", "tên sản phẩm", "product name", "tên hàng", "tên", "tiêu đề", "title"]):
+                if any(k in col_lower for k in ["item name", "tên ưu đãi", "tên sản phẩm", "product name", "tên hàng", "tên", "tiêu đề", "title"]):
                     if not name_col:
                         name_col = col
-                if any(k in col_lower for k in ["offer link", "link liên kết", "link tiếp thị", "affiliate link", "link sản phẩm", "url", "short link", "link", "liên kết"]):
-                    if not link_col:
-                        link_col = col
+                if any(k in col_lower for k in ["tracking link ngắn", "tracking link", "link rút gọn", "short link", "shortlink"]):
+                    link_col = col
+                elif not link_col and any(k in col_lower for k in ["link tiếp thị", "affiliate link", "offer link", "link liên kết", "link sản phẩm", "link ưu đãi", "url", "link"]):
+                    link_col = col
                 if any(k in col_lower for k in ["commission rate", "hoa hồng", "tỷ lệ hoa hồng", "commission", "rate"]):
                     if not comm_col:
                         comm_col = col

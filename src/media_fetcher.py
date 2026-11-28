@@ -228,52 +228,156 @@ class MediaFetcher:
 
     def search_and_download_product_images(self, keyword: str, item_id: str = "sample", max_count: int = 5) -> List[str]:
         """
-        Scrapes authentic high-resolution product photos from Shopee CDN via Bing Image search.
+        Scrapes authentic high-resolution product photos from Shopee CDN via Yahoo & Bing Image search.
         Guarantees that video will ALWAYS feature real, stunning product visuals instead of blank backgrounds!
         """
         import urllib.request
         import urllib.parse
         import re
 
-        clean_kw = keyword.strip()
+        clean_kw = re.sub(r'\[.*?\]|\(.*?\)', '', keyword).strip()
+        clean_kw = clean_kw.split(" - ")[0].split(" | ")[0]
         logger.info(f"Searching authentic product images for: '{clean_kw}'...")
-        query = urllib.parse.quote(f"{clean_kw} shopee")
-        url = f"https://www.bing.com/images/search?q={query}&form=HDRSC2&first=1"
-        headers = {
-            "User-Agent": (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) "
-                "Chrome/124.0.0.0 Safari/537.36"
-            )
+
+        # Mapping shop names / English terms to targeted Vietnamese e-commerce keywords
+        category_mappings = {
+            "phone case": "ốp lưng iphone điện thoại",
+            "case": "ốp lưng iphone silicon",
+            "bags": "túi xách nữ thời trang",
+            "bag": "túi xách nữ",
+            "closet": "váy đầm nữ thiết kế",
+            "glow_worm": "áo thun unisex form rộng",
+            "hobby": "mô hình blindbox gấu bông",
+            "vo tri": "mô hình đồ chơi độc lạ",
+            "beauty": "mỹ phẩm chăm sóc da",
+            "skincare": "kem dưỡng ẩm da",
+            "tech": "phụ kiện điện thoại",
+            "pet": "đồ dùng thú cưng",
+            "seafood": "mực khô hải sản",
+            "active": "đồ tập gym yoga nữ",
+            "kính": "mắt kính thời trang",
+            "kinh": "mắt kính thời trang",
+            "ba kích": "ba kích tím ngâm rượu",
+            "linen": "thời trang vải linen"
         }
 
+        # Build search queries
+        search_candidates = []
+        kw_lower = clean_kw.lower()
+        for cat_k, vn_q in category_mappings.items():
+            if cat_k in kw_lower:
+                search_candidates.append(vn_q)
+                break
+
+        # Strip shop codes (all-caps alphanumeric like MDVN1A, Wz, numbers like 9, 01, and .vn)
+        words = clean_kw.split()
+        clean_words = []
+        for w in words:
+            w_low = w.lower()
+            if re.match(r'^[A-Za-z0-9]{3,}$', w) and (any(c.isdigit() for c in w) or w.isupper()):
+                continue
+            if re.match(r'^\d+$', w) or '.vn' in w_low or w_low in ['shop', 'store', 'official', 'vip', 'vn']:
+                continue
+            clean_words.append(w)
+
+        if clean_words:
+            simplified = " ".join(clean_words)
+            if simplified.lower() not in [q.lower() for q in search_candidates]:
+                search_candidates.append(simplified)
+
+        if clean_kw not in search_candidates:
+            search_candidates.append(clean_kw)
+
         found_urls = []
-        try:
-            req = urllib.request.Request(url, headers=headers)
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                html = resp.read().decode("utf-8", errors="ignore")
-                murls = re.findall(r'murl&quot;:&quot;(http[^&]+)&quot;', html)
-                if not murls:
-                    murls = re.findall(r'"murl":"(http[^"]+)"', html)
 
-                # Prioritize high-res Shopee images (down-vn.img.susercontent.com)
-                shopee_urls = [u for u in murls if "susercontent.com" in u or "shopee" in u]
-                other_urls = [u for u in murls if any(ext in u.lower() for ext in ['.jpg', '.jpeg', '.png', '.webp']) and u not in shopee_urls]
-                found_urls = (shopee_urls + other_urls)[:max_count]
-        except Exception as e:
-            logger.warning(f"Image search exception for '{clean_kw}': {e}")
+        # 1. Primary Engine: Yahoo Images (via curl_cffi with Chrome impersonation)
+        for q_cand in search_candidates:
+            try:
+                y_html = ""
+                try:
+                    from curl_cffi import requests as cffi_requests
+                    y_url = f"https://images.search.yahoo.com/search/images?p={urllib.parse.quote(q_cand)}"
+                    y_resp = cffi_requests.get(y_url, impersonate="chrome120", timeout=12)
+                    if y_resp.status_code == 200:
+                        y_html = y_resp.text
+                except Exception:
+                    pass
 
-        # Download found images
+                if y_html:
+                    matches = re.findall(r'imgurl=(http[^&"\s]+)', y_html)
+                    shopee_urls = []
+                    other_urls = []
+                    for m in matches:
+                        u = urllib.parse.unquote(m).split('"')[0].split('&')[0]
+                        if any(ext in u.lower() for ext in ['.jpg', '.jpeg', '.png', '.webp', 'susercontent.com']):
+                            if not any(bad in u.lower() for bad in ['logo', 'icon', 'banner', 'wiki', 'flag', 'airbus', 'map']):
+                                if "susercontent.com" in u or "shopee" in u:
+                                    shopee_urls.append(u)
+                                else:
+                                    other_urls.append(u)
+                    cands = (shopee_urls + other_urls)[:max_count]
+                    if cands:
+                        found_urls = cands
+                        logger.info(f"Yahoo Images succeeded for '{q_cand}': found {len(found_urls)} images (Shopee CDN: {len(shopee_urls)})")
+                        break
+            except Exception as y_err:
+                logger.warning(f"Yahoo Images search error for '{q_cand}': {y_err}")
+
+        # 2. Secondary Engine: Bing Images fallback
+        if not found_urls:
+            headers = {
+                "User-Agent": (
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) "
+                    "Chrome/124.0.0.0 Safari/537.36"
+                ),
+                "Accept-Language": "vi-VN,vi;q=0.9"
+            }
+            for q_cand in search_candidates:
+                query = urllib.parse.quote(f"{q_cand} shopee")
+                url = f"https://www.bing.com/images/search?q={query}&cc=VN&setlang=vi&setmkt=vi-VN&form=HDRSC2&first=1"
+                try:
+                    req = urllib.request.Request(url, headers=headers)
+                    with urllib.request.urlopen(req, timeout=10) as resp:
+                        html = resp.read().decode("utf-8", errors="ignore")
+                        murls = re.findall(r'murl&quot;:&quot;(http[^&]+)&quot;', html)
+                        if not murls:
+                            murls = re.findall(r'"murl":"(http[^"]+)"', html)
+
+                        shopee_urls = [u for u in murls if "susercontent.com" in u or "shopee" in u]
+                        other_urls = [u for u in murls if any(ext in u.lower() for ext in ['.jpg', '.jpeg', '.png', '.webp']) and u not in shopee_urls and not any(bad in u.lower() for bad in ['logo', 'icon', 'wiki', 'airbus'])]
+                        candidate_urls = (shopee_urls + other_urls)[:max_count]
+                        if candidate_urls:
+                            found_urls = candidate_urls
+                            logger.info(f"Bing fallback image search succeeded for '{q_cand}': found {len(found_urls)} images.")
+                            break
+                except Exception as e:
+                    logger.warning(f"Bing search exception for query '{q_cand}': {e}")
+
+        # Download found images with curl_cffi or requests
         downloaded = []
         for idx, img_url in enumerate(found_urls):
             target_file = os.path.join(self.raw_images_dir, f"{item_id}_searched_{idx}.jpg")
             try:
-                r = requests.get(img_url, headers=headers, timeout=12)
-                if r.status_code == 200 and len(r.content) > 5000:
+                resp_bytes = None
+                try:
+                    from curl_cffi import requests as cffi_requests
+                    r = cffi_requests.get(img_url, impersonate="chrome120", timeout=12)
+                    if r.status_code == 200:
+                        resp_bytes = r.content
+                except Exception:
+                    pass
+
+                if not resp_bytes:
+                    r = requests.get(img_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=12)
+                    if r.status_code == 200:
+                        resp_bytes = r.content
+
+                if resp_bytes and len(resp_bytes) > 5000:
                     with open(target_file, "wb") as f:
-                        f.write(r.content)
+                        f.write(resp_bytes)
                     downloaded.append(target_file)
-                    logger.info(f"Downloaded real product photo [{idx+1}/{len(found_urls)}]: {target_file} ({len(r.content)} bytes)")
+                    logger.info(f"Downloaded real product photo [{idx+1}/{len(found_urls)}]: {target_file} ({len(resp_bytes)} bytes)")
             except Exception as dl_e:
                 logger.warning(f"Could not download image from {img_url[:60]}: {dl_e}")
 
