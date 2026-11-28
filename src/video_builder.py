@@ -358,7 +358,7 @@ class VideoBuilder:
                 # 4. enforce uniform fps=30 (fixes variable frame rates from TikTok/Douyin)
                 # 5. setpts=PTS/1.04 for subtle speed variation (1.04x)
                 vf = (
-                    "scale=1080*1.12:1920*1.12:force_original_aspect_ratio=increase,"
+                    "scale=1208:2148:force_original_aspect_ratio=increase,"
                     "crop=1080:1920,"
                     "setsar=1,"
                     "eq=contrast=1.05:saturation=1.08,"
@@ -580,20 +580,18 @@ class VideoBuilder:
                 "drawbox=y=85:x=(iw-360)/2:w=360:h=42:color=black@0.65:t=fill,"
                 f"drawtext=text='DEAL HOT SHOPEE':{font_param}fontsize=22:fontcolor=yellow:x=(w-text_w)/2:y=96"
             )
-            # Soft translucent lower-third tint (40% opacity, 210px height) - video remains visible, no harsh black voids!
-            lower_ribbon = "drawbox=y=1460:x=0:w=iw:h=210:color=black@0.40:t=fill"
 
-            # CapCut-style vibrant subtitles: Arial Bold, Gold Yellow with 3.8px solid black stroke & drop shadow
-            # MarginV=46: sits perfectly in the lower safe-zone above Shopee Video shopping cart
+            # CapCut-style vibrant subtitles: Arial Bold, Gold Yellow with thick black outline & drop shadow
+            # MarginV=46: sits in the lower safe-zone (Y approx 1450-1600) above Shopee Video UI without any dark box obscuring video
             sub_filter = (
                 f"subtitles={local_srt}:force_style='"
                 f"Fontname=Arial,Bold=1,FontSize=20,"
                 f"PrimaryColour=&H0000FFFF&,OutlineColour=&H00000000&,"
-                f"Outline=3.8,Shadow=1.8,Alignment=2,MarginV=46'"
+                f"BorderStyle=1,Outline=3,Shadow=2,Alignment=2,MarginV=46'"
             )
 
-            # Anti-reup visual transform: speed 1.04x + exact even integer scale 1208x2148 + crop 1080x1920 + top badge + tint + hardsubs
-            vf_final = f"setpts=PTS/1.04,scale=1208:2148,crop=1080:1920,{header_box},{lower_ribbon},{sub_filter}"
+            # Anti-reup visual transform: speed 1.04x + exact even integer scale 1208x2148 + crop 1080x1920 + top badge + hardsubs (NO lower black ribbon)
+            vf_final = f"setpts=PTS/1.04,scale=1208:2148,crop=1080:1920,{header_box},{sub_filter}"
 
             inputs = ["-i", visual_mp4, "-i", voice_file]
 

@@ -307,10 +307,15 @@ class MediaFetcher:
                     matches = re.findall(r'imgurl=(http[^&"\s]+)', y_html)
                     shopee_urls = []
                     other_urls = []
+                    bad_keywords = [
+                        'logo', 'icon', 'banner', 'wiki', 'flag', 'airbus', 'map',
+                        'sdt', 'hotline', 'gia-re', 'trangwebhay', 'mr-', 'lien-he',
+                        '09', '08', '03', '07'
+                    ]
                     for m in matches:
                         u = urllib.parse.unquote(m).split('"')[0].split('&')[0]
                         if any(ext in u.lower() for ext in ['.jpg', '.jpeg', '.png', '.webp', 'susercontent.com']):
-                            if not any(bad in u.lower() for bad in ['logo', 'icon', 'banner', 'wiki', 'flag', 'airbus', 'map']):
+                            if not any(bad in u.lower() for bad in bad_keywords):
                                 if "susercontent.com" in u or "shopee" in u:
                                     shopee_urls.append(u)
                                 else:
@@ -536,107 +541,90 @@ class MediaFetcher:
 
     def search_viral_videos(self, keyword: str, max_results: int = 1) -> Dict[str, Any]:
         """
-        Searches and downloads high-converting, viral review videos by product keyword.
-        Picks the single most viral, consistent review video (max_results=1) to ensure
-        100% homogeneous product appearance (same color, same model) across the final cut.
+        Searches and downloads real review videos on YouTube Shorts / TikTok.
+        Prioritizes REAL footage/reviews. Only falls back to product photos if no video exists.
         """
         clean_kw = keyword.strip()
         logger.info(f"Searching viral review videos for keyword: '{clean_kw}'...")
         downloaded_videos: List[str] = []
 
-        import unicodedata
-        def _strip_accents(s: str) -> str:
-            nfkd = unicodedata.normalize('NFKD', s)
-            return ''.join([c for c in nfkd if not unicodedata.combining(c)]).replace('đ', 'd').replace('Đ', 'D')
+        # Step 1: Search YouTube Shorts via yt-dlp (Primary source for real, high-quality review footage)
+        ytdlp_queries = [
+            f"ytsearch10:{clean_kw} shorts",
+            f"ytsearch10:{clean_kw} review #shorts",
+            f"ytsearch10:{clean_kw} tiktok"
+        ]
+        for yq in ytdlp_queries:
+            target_file = os.path.join(self.raw_videos_dir, "viral_search_yt_0.mp4")
+            if os.path.exists(target_file):
+                try:
+                    os.remove(target_file)
+                except Exception:
+                    pass
+            cmd = [
+                "yt-dlp",
+                "--default-search", "ytsearch10",
+                "--no-playlist",
+                "--max-downloads", "1",
+                "-f", "mp4/best[height<=1920]/best",
+                "--match-filter", "duration <= 120 & duration >= 8",
+                "-o", target_file,
+                yq
+            ]
+            try:
+                res = subprocess.run(cmd, capture_output=True, text=True, timeout=35)
+                if os.path.exists(target_file) and self.is_valid_video_file(target_file):
+                    logger.info(f"Downloaded real review video via YouTube Shorts ({yq}): {target_file} ({os.path.getsize(target_file)} bytes)")
+                    downloaded_videos.append(target_file)
+                    break
+            except Exception as yt_err:
+                logger.warning(f"yt-dlp search error on '{yq}': {yt_err}")
 
-        clean_kw_no = _strip_accents(clean_kw)
-        kw_tokens = [w.lower() for w in clean_kw_no.split() if len(w) > 2]
+        if downloaded_videos:
+            return {"type": "video", "files": downloaded_videos, "source": "youtube_shorts"}
 
-        # Attempt 1: TikWM feed/search endpoint
+        # Step 2: Fallback to TikWM search
         try:
             api_url = "https://www.tikwm.com/api/feed/search"
             headers = {
-                "User-Agent": (
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                    "AppleWebKit/537.36 (KHTML, like Gecko) "
-                    "Chrome/124.0.0.0 Safari/537.36"
-                ),
-                "Accept": "application/json, text/plain, */*",
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
                 "Referer": "https://www.tikwm.com/"
             }
-            payload = {
-                "keywords": clean_kw,
-                "count": 10,
-                "cursor": 0,
-                "HD": 1
-            }
-            resp = requests.post(api_url, data=payload, headers=headers, timeout=12)
+            payload = {"keywords": clean_kw, "count": 10, "cursor": 0, "HD": 1}
+            resp = requests.post(api_url, data=payload, headers=headers, timeout=10)
             if resp.status_code == 200:
                 res_json = resp.json()
                 if res_json.get("code") == 0:
                     raw_videos = res_json.get("data", {}).get("videos", [])
-                    logger.info(f"TikWM feed search returned {len(raw_videos)} raw videos.")
-                    
-                    # Filter for 15-45s duration
-                    candidate_videos = [v for v in raw_videos if 15 <= int(v.get("duration", 0)) <= 45]
-                    # If none strictly between 15-45s, relax to 10-60s
-                    if not candidate_videos:
-                        candidate_videos = [v for v in raw_videos if 10 <= int(v.get("duration", 0)) <= 60]
-
-                    # Strict Relevance Filter on TikWM: Must match product keywords in title
-                    relevant_tikwm = []
-                    for v in candidate_videos:
-                        v_title = _strip_accents((v.get("title") or "").lower())
-                        if any(tok in v_title for tok in kw_tokens):
-                            relevant_tikwm.append(v)
-                        else:
-                            logger.info(f"Skipping TikWM video with mismatch title: '{v.get('title')}'")
-                    candidate_videos = relevant_tikwm
-
-                    # Sort by digg_count (likes) descending
-                    candidate_videos.sort(key=lambda x: int(x.get("digg_count", 0)), reverse=True)
-
+                    candidate_videos = [v for v in raw_videos if 10 <= int(v.get("duration", 0)) <= 60]
                     for idx, v_info in enumerate(candidate_videos[:max_results]):
                         play_url = v_info.get("hdplay") or v_info.get("play") or v_info.get("wmplay")
-                        if not play_url:
-                            v_id = v_info.get("video_id")
-                            if v_id:
-                                v_url = f"https://www.tiktok.com/@tiktok/video/{v_id}"
-                                res_single = self.download_tiktok_via_tikwm(v_url, item_id="viral_search", index=idx)
-                                if res_single and res_single.get("file"):
-                                    downloaded_videos.append(res_single["file"])
-                                    continue
-
                         if play_url:
                             target_file = os.path.join(self.raw_videos_dir, f"viral_search_v_{idx}.mp4")
-                            try:
-                                vr = requests.get(play_url, headers=headers, stream=True, timeout=30)
-                                if vr.status_code == 200:
-                                    with open(target_file, "wb") as f:
-                                        for chunk in vr.iter_content(chunk_size=65536):
-                                             if chunk:
-                                                f.write(chunk)
-                                    if self.is_valid_video_file(target_file):
-                                        logger.info(f"Downloaded viral TikTok video [{idx+1}]: {target_file}")
-                                        downloaded_videos.append(target_file)
-                            except Exception as dl_err:
-                                logger.warning(f"Error downloading viral video from {play_url[:50]}: {dl_err}")
+                            vr = requests.get(play_url, headers=headers, stream=True, timeout=25)
+                            if vr.status_code == 200:
+                                with open(target_file, "wb") as f:
+                                    for chunk in vr.iter_content(chunk_size=65536):
+                                        if chunk:
+                                            f.write(chunk)
+                                if self.is_valid_video_file(target_file):
+                                    downloaded_videos.append(target_file)
+                                    break
+        except Exception:
+            pass
 
-                    if downloaded_videos:
-                        return {"type": "video", "files": downloaded_videos, "source": "tikwm_search"}
-        except Exception as e:
-            logger.warning(f"TikWM feed search error: {e}")
+        if downloaded_videos:
+            return {"type": "video", "files": downloaded_videos, "source": "tikwm_search"}
 
-        # Sourcing authentic high-resolution product photos directly from Shopee CDN
-        # Guarantees 100% product consistency (exact model/photos, zero irrelevant videos/dogs/quotes)
-        logger.info(f"Sourcing authentic product photos from Shopee CDN for '{clean_kw}'...")
+        # Step 3: Only when no video is found, fallback to authentic product photos
+        logger.info(f"No real review videos found for '{clean_kw}'. Falling back to product photos...")
         real_images = self.search_and_download_product_images(clean_kw, item_id="viral_search", max_count=5)
         if real_images:
-            return {"type": "images", "files": real_images, "source": "product_photos_search"}
+            return {"type": "images", "files": real_images, "source": "product_photos_fallback"}
 
         return {
             "type": "error",
-            "message": f"Không tìm thấy ảnh hoặc video review phù hợp cho từ khóa '{clean_kw}'."
+            "message": f"Không tìm thấy video review hoặc ảnh cho từ khóa '{clean_kw}'."
         }
 
 if __name__ == "__main__":

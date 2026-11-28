@@ -83,14 +83,66 @@ def sanitize_for_tts(text: str) -> str:
     t = t.replace("-", " ")
     return " ".join(t.split())
 
+def extract_natural_product_phrase(raw_name: str, category: str = "") -> str:
+    """
+    Cleans raw shop name, codes, and English keywords into a natural Vietnamese spoken phrase.
+    NEVER includes English shop codes, numbers, or store names.
+    Examples:
+      'MDVN1A Phone Case' -> 'mẫu ốp lưng chống sốc này'
+      'BANG BANG BAGS' -> 'em túi xách da thời trang này'
+      'Ba Kích Tím Quảng Ninh 9' -> 'ba kích tím chuẩn rừng này'
+      'Wz Kính.vn2' -> 'em kính mắt chống tia UV này'
+      'HAAN CLOSET' -> 'mẫu váy đầm xinh này'
+      'glow_worm.vn' -> 'chiếc áo thun unisex này'
+      'TheGioiVoTri.Hobby' -> 'món đồ chơi mô hình độc lạ này'
+    """
+    name_low = raw_name.lower()
+    cat_low = category.lower()
+
+    if any(k in name_low for k in ["phone case", "case", "ốp lưng", "op lung", "ốp"]):
+        return "mẫu ốp lưng chống sốc này"
+    elif any(k in name_low for k in ["ba kích", "bakich"]):
+        return "mẻ ba kích tím ngâm rượu chuẩn rừng này"
+    elif any(k in name_low for k in ["bags", "bag", "túi", "balo", "ví"]):
+        return "em túi xách da thời trang này"
+    elif any(k in name_low for k in ["kính", "kinh", "eyewear", "glasses"]):
+        return "em kính mắt chống tia UV này"
+    elif any(k in name_low for k in ["closet", "váy", "đầm"]):
+        return "mẫu váy đầm thiết kế xinh này"
+    elif any(k in name_low for k in ["glow_worm", "áo thun", "hoodie", "streetwear"]):
+        return "chiếc áo thun unisex form rộng này"
+    elif any(k in name_low for k in ["hobby", "vo tri", "vô tri", "blindbox"]):
+        return "món đồ chơi mô hình độc lạ này"
+    elif any(k in name_low for k in ["active", "gym", "yoga", "đồ tập"]):
+        return "set đồ tập gym yoga tôn dáng này"
+    elif any(k in name_low for k in ["sạc", "cáp"]):
+        return "dây cáp sạc nhanh này"
+    elif any(k in name_low for k in ["tai nghe", "headphone"]):
+        return "chiếc tai nghe không dây này"
+
+    # Generic clean: remove shop codes, trailing numbers, dots, uppercase acronyms
+    words = raw_name.split(" - ")[0].split(" | ")[0].strip().split()
+    clean_words = []
+    for w in words:
+        w_low = w.lower()
+        if re.match(r'^[A-Za-z0-9]{3,}$', w) and (any(c.isdigit() for c in w) or w.isupper()):
+            continue
+        if re.match(r'^\d+$', w) or '.vn' in w_low or w_low in ['shop', 'store', 'official', 'vip', 'vn']:
+            continue
+        clean_words.append(w)
+
+    clean_str = " ".join(clean_words).strip()
+    if clean_str:
+        return f"món {clean_str} này"
+    return "món đồ tiện ích này"
+
 class ScriptGenerator:
     """
     Module 3: High-Converting Sales Script & Viral Copy Generator.
-    - Uses Google GenAI (gemini-3.5-flash-lite / gemini-3.5-flash) to generate:
-      1. voice_script: 20-25s voiceover (55-70 words)
+    - Uses Google GenAI (gemini-2.5-flash-lite / gemini-2.5-flash) to generate:
+      1. voice_script: 18-22s voiceover (50-65 words) without boilerplate or shop codes
       2. viral_caption: Catchy title/short description (<120 chars) personalized to product benefits
       3. hashtags: 6 non-duplicate hashtags (2 product + 2 benefit + 2 trending)
-    - Golden Duration: 20 - 25 seconds (55 - 70 words).
     - Dynamic KOC fallback templates when offline.
     """
     def __init__(self, api_key: Optional[str] = None):
@@ -110,10 +162,12 @@ class ScriptGenerator:
 
     def _build_prompt(self, product: Dict[str, Any], user_notes: Optional[str] = None) -> str:
         name = product.get("productName", "")
+        category = product.get("category", "")
+        natural_phrase = extract_natural_product_phrase(name, category)
         price = product.get("price", 0)
         sales = product.get("sales", 0)
         highlights = product.get("highlights", [])
-        highlights_str = "\n".join([f"- {h}" for h in highlights]) if highlights else "- Chất lượng cao, tiện ích vượt trội"
+        highlights_str = "\n".join([f"- {h}" for h in highlights]) if highlights else "- Thiết kế thông minh, chất lượng cao"
         notes_str = f"\nGhi chú thêm từ người dùng: {user_notes}\n" if user_notes else ""
 
         price_text = f"{price:,} đ" if (price and price > 1000) else "Đang có trợ giá ưu đãi cực hời hôm nay"
@@ -122,7 +176,8 @@ class ScriptGenerator:
 Bạn là một KOC sáng tạo video triệu view trên Shopee Video và TikTok tại Việt Nam.
 Hãy sáng tạo nội dung bán hàng hoàn chỉnh cho sản phẩm sau:
 
-- Tên sản phẩm: {name}
+- Tên gốc sản phẩm: {name}
+- Tên gọi tự nhiên trong video: {natural_phrase}
 - Giá bán ưu đãi: {price_text}
 - Lượt bán chứng thực: {sales:,} người đã mua
 - Điểm nổi bật:
@@ -131,13 +186,11 @@ Hãy sáng tạo nội dung bán hàng hoàn chỉnh cho sản phẩm sau:
 
 BẮT BUỘC TRẢ VỀ DUY NHẤT MỘT ĐỐI TƯỢNG JSON HỢP LỆ GỒM ĐÚNG 3 TRƯỜNG SAU (không kèm chữ nào khác ngoài JSON):
 1. "voice_script": Kịch bản lồng tiếng tiếng Việt cực kỳ tự nhiên, mượt mà, chân thực như bạn thân mách nước:
-   - Độ dài: Đúng 55 đến 70 từ tiếng Việt (thời lượng đọc chuẩn 20 đến 25 giây).
-   - Gồm đúng 4 đến 5 câu ngắn, dứt khoát:
-     + Câu 1 (Hook 3s): Mở đầu giật tò mò trực diện (Ví dụ: "Mấy ông xem này, đúng là chân ái luôn đấy!", "Ai đang định mua món này thì dừng lại ba giây nhé!").
-     + Câu 2 & 3: Nêu 2 trải nghiệm thực tế đáng tiền nhất, giải quyết nỗi đau người dùng.
-     + Câu 4: Nhấn mạnh giá hời và uy tín lượt mua. TUYỆT ĐỐI KHÔNG BAO GIỜ NÓI "0 đồng" hay "chỉ 0 đồng".
-     + Câu 5: "Bấm ngay vào giỏ hàng góc trái bên dưới để săn ưu đãi trợ giá Shopee Video nha!"
-   - Giọng điệu hào hứng, gần gũi. Tuyệt đối không dùng văn mẫu sáo rỗng.
+   - Độ dài: Đúng 50 đến 65 từ tiếng Việt (thời lượng đọc chuẩn 18 đến 22 giây).
+   - TUYỆT ĐỐI CẤM nhắc đến các mã shop tiếng Anh, số hiệu như "MDVN1A", "BANG BANG BAGS", "glow_worm", hay các số đuôi như "9", "01". Chỉ gọi tự nhiên bằng "{natural_phrase}".
+   - TUYỆT ĐỐI CẤM dùng các cụm từ văn mẫu rập khuôn: "Điểm đáng tiền nhất là...", "Đặc biệt còn có đánh giá...", "Chất lượng xịn sò...", "Món đồ chân ái...", "thảo nào lượt mua cao ngất ngưởng".
+   - Kể theo phong cách trải nghiệm thật: Cầm trên tay cảm giác thế nào, giải quyết ngay điều khó chịu gì, giá đang giảm cực tốt ra sao.
+   - Kết thúc tự nhiên: "Bấm ngay vào giỏ hàng góc trái bên dưới để săn ưu đãi trợ giá Shopee Video nha!"
 2. "viral_caption": Tiêu đề hoặc mô tả ngắn (DƯỚI 120 KÝ TỰ) giật tít tự nhiên, kích thích bình luận hoặc bấm vào giỏ hàng, sát thực tế với công dụng cụ thể của đúng sản phẩm này (tuyệt đối không dùng câu chung chung sáo rỗng).
 3. "hashtags": Mảng gồm đúng 6 hashtag không trùng lặp:
    - 2 hashtag tên/ngách sản phẩm cụ thể (ví dụ: #TenSanPham, #NganhHang).
@@ -151,7 +204,7 @@ BẮT BUỘC TRẢ VỀ DUY NHẤT MỘT ĐỐI TƯỢNG JSON HỢP LỆ GỒM �
             return None
 
         prompt = self._build_prompt(product, user_notes=user_notes)
-        models_to_try = ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash"]
+        models_to_try = ["gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-1.5-flash"]
         for model_name in models_to_try:
             try:
                 logger.info(f"Generating personalized sales package via {model_name}...")
@@ -239,78 +292,86 @@ BẮT BUỘC TRẢ VỀ DUY NHẤT MỘT ĐỐI TƯỢNG JSON HỢP LỆ GỒM �
     def generate_fallback_script(self, product: Dict[str, Any], user_notes: Optional[str] = None) -> ScriptResult:
         """
         Dynamic high-converting fallback script & viral copy customized to product details.
-        Natural KOC vocabulary, 55-68 words (20-25s).
+        Natural KOC vocabulary, 50-65 words (18-22s), strictly no boilerplate or shop codes.
         """
-        name = product.get("productName", "món đồ tiện lợi này")
-        # Simplify product name for natural speech without truncating words
-        short_name = name.split(" - ")[0].split(" | ")[0].strip()
-        if len(short_name) > 35:
-            words = short_name.split()
-            short_name = ""
-            for w in words:
-                if len(short_name) + len(w) + 1 <= 35:
-                    short_name = f"{short_name} {w}".strip()
-                else:
-                    break
+        name = product.get("productName", "")
+        category = product.get("category", "")
+        natural_phrase = extract_natural_product_phrase(name, category)
 
         price = product.get("price", 0)
         formatted_price = f"{price:,} đồng" if (price and price > 1000) else "mức giá cực kỳ hời"
-        highlights = product.get("highlights", [])
-        category = product.get("category", "")
         
-        feature_1 = highlights[0] if len(highlights) > 0 else "thiết kế thông minh tiện lợi"
-        feature_2 = highlights[1] if len(highlights) > 1 else "độ hoàn thiện cực kỳ bền bỉ"
-        
-        # Category-aware pain-point hook with natural KOC tone
         name_low = name.lower()
         cat_low = category.lower()
 
         if any(k in name_low for k in ["ốp", "case", "phone", "điện thoại"]):
-            hook = f"Mấy ông xài điện thoại thì nhất định phải nghía qua mẫu ốp lưng {short_name} siêu đỉnh này nha!"
+            script = (
+                f"Mấy ông hay làm rơi điện thoại thì nghía ngay {natural_phrase} nha! "
+                f"Viền silicon dày dặn bọc trọn cụm camera, cầm cực kỳ đầm tay mà không lo trầy xước. "
+                f"Đợt này đang có trợ giá siêu hời chỉ hơn {formatted_price}. "
+                f"Bấm ngay vào giỏ hàng góc trái bên dưới để săn deal hời Shopee Video nha!"
+            )
             viral_caption = "Ốp lưng vừa đẹp vừa bảo vệ máy chống sốc cực tốt! Giá siêu hời bấm góc trái săn deal nha 👇"
         elif any(k in name_low for k in ["ba kích", "rượu", "dược liệu", "thảo dược", "sâm"]):
-            hook = f"Bác nào thích đồ ngâm thảo dược chuẩn vị thì dừng lại ba giây xem ngay {short_name} nhé!"
+            script = (
+                f"Bác nào thích đồ ngâm thảo dược chuẩn vị thì xem ngay {natural_phrase} nhé! "
+                f"Củ tươi loại một tím lịm, đã được làm sạch và rút lõi sẵn cực kỳ an tâm. "
+                f"Ngâm một bình vừa thơm vừa đậm vị, giá ưu đãi tận gốc hôm nay. "
+                f"Bấm ngay vào giỏ hàng góc trái bên dưới rinh mẻ tươi chuẩn xịn nha!"
+            )
             viral_caption = "Hàng loại 1 chuẩn xịn đậm vị! Giá ưu đãi tận gốc bấm góc trái rinh ngay nha 👇"
         elif any(k in name_low for k in ["túi", "balo", "bag", "ví"]):
-            hook = f"Hội chị em mê túi xách đẹp thì nhất định không được bỏ qua mẫu {short_name} sang xịn mịn này!"
+            script = (
+                f"Hội chị em đang tìm túi xách diện đi làm đi chơi thì xem ngay {natural_phrase} nha! "
+                f"Form túi cứng cáp sang xịn, chất da mềm mịn sờ cực êm tay mà chứa đồ thoải mái luôn. "
+                f"Đang có voucher trợ giá cực tốt hôm nay. "
+                f"Bấm ngay vào giỏ hàng góc trái bên dưới săn deal kẻo lỡ nha!"
+            )
             viral_caption = "Form túi cực đẹp diện đi làm hay đi chơi đều xinh! Bấm góc trái xem ngay nha 👇"
         elif any(k in name_low for k in ["kính", "mắt kính", "eyewear"]):
-            hook = f"Ai hay đi nắng hoặc ngồi máy tính nhiều thì tham khảo ngay em {short_name} chống tia UV này nhé!"
+            script = (
+                f"Ai hay đi nắng hoặc ngồi máy tính nhiều thì tham khảo ngay {natural_phrase} nhé! "
+                f"Tròng kính mát dịu chống lóa cực tốt, gọng ôm sát tôn mặt mà đeo cả ngày không bị cấn tai. "
+                f"Giá đang trợ giá siêu ưu đãi chỉ hơn {formatted_price}. "
+                f"Bấm ngay vào giỏ hàng góc trái bên dưới săn voucher trợ giá hôm nay nha!"
+            )
             viral_caption = "Kính mát chống lóa form ôm cực tôn mặt! Xem ngay kẻo lỡ deal nha 👇"
         elif any(k in name_low for k in ["đồ tập", "yoga", "gym", "active"]):
-            hook = f"Chị em đi tập gym yoga đang tìm đồ co giãn tôn dáng thì xem ngay {short_name} nha!"
+            script = (
+                f"Chị em đi tập gym yoga đang tìm đồ co giãn tôn dáng thì xem ngay {natural_phrase} nha! "
+                f"Chất vải co giãn bốn chiều cực êm thoáng khí, mặc lên vừa nhẹ vừa ôm dáng tự tin hẳn. "
+                f"Giá đang giảm hời hôm nay. "
+                f"Bấm ngay vào giỏ hàng góc trái bên dưới chốt đơn trợ giá Shopee Video nha!"
+            )
             viral_caption = "Chất vải co giãn bốn chiều cực êm thoáng mát! Bấm góc trái rinh deal hời nha 👇"
         elif "sạc" in name_low or "công nghệ" in cat_low:
-            hook = "Mấy ông xem này, ai đang dùng dây sạc hay đứt gãy thì xem ngay chiếc này!"
+            script = (
+                f"Ai dùng điện thoại mà dây sạc hay đứt gãy thì xem ngay {natural_phrase} này nhé! "
+                f"Đầu cáp bọc hợp kim chống gãy gập, truyền tải sạc nhanh cực kỳ ổn định và mát máy. "
+                f"Giá ưu đãi chỉ hơn {formatted_price}. "
+                f"Bấm ngay vào giỏ hàng góc trái bên dưới để săn deal trợ giá nha!"
+            )
             viral_caption = f"Cứu cánh cho ai dùng điện thoại mà dây sạc hay hỏng đứt! Tiện cực kỳ bấm giỏ hàng nha 👇"
         elif "áo" in name_low or "quần" in name_low or "thời trang" in cat_low:
-            hook = f"Mấy bạn xem này, chiếc {short_name} mặc lên form dáng vừa chuẩn lại cực kỳ thoải mái luôn!"
+            script = (
+                f"Mấy bạn xem này, {natural_phrase} mặc lên form dáng vừa chuẩn lại cực kỳ thoải mái luôn! "
+                f"Chất vải mềm mịn thấm hút mồ hôi tốt, giặt máy thoải mái không lo bai dão. "
+                f"Giá đang trợ giá chỉ hơn {formatted_price}. "
+                f"Bấm ngay vào giỏ hàng góc trái bên dưới săn deal nha!"
+            )
             viral_caption = f"Form dáng cực chuẩn mà chất vải mặc nhẹ tênh thoáng mát! Xem ngay kẻo lỡ deal nha 👇"
-        elif "nồi" in name_low or "gia dụng" in cat_low:
-            hook = "Ai đang chuẩn bị sắm đồ gia dụng thì dừng lại ba giây xem ngay món này!"
-            viral_caption = f"Món đồ gia dụng chân ái giúp việc nhà nhàn tênh! Bấm vào giỏ hàng săn voucher ngay nha 👇"
-        elif "hút bụi" in name_low or "vệ sinh" in cat_low:
-            hook = "Dọn nhà vất vả mất cả tiếng thì phải nghía ngay món bảo bối này nhé!"
-            viral_caption = f"Dọn sạch mọi ngóc ngách trong 5 phút! Giá đang cực hời bấm ngay góc trái nhé 👇"
         else:
-            hook = f"Nhìn qua tưởng bình thường mà sắm em {short_name} này về mới thấy đỉnh thật sự!"
-            viral_caption = f"Món đồ chân ái ai cũng nên có một cái trong phòng! Giá siêu hời bấm góc trái săn deal nha 👇"
+            script = (
+                f"Nhìn qua tưởng bình thường mà sắm {natural_phrase} về dùng thực tế mới thấy đỉnh mọi người ơi! "
+                f"Thiết kế thông minh, độ hoàn thiện chắc chắn và giải quyết công việc siêu nhàn. "
+                f"Giá đang ưu đãi trợ giá chỉ hơn {formatted_price}. "
+                f"Bấm ngay vào giỏ hàng góc trái bên dưới để chốt đơn Shopee Video nha!"
+            )
+            viral_caption = f"Món đồ chân ái ai cũng nên có! Giá siêu hời bấm góc trái săn deal nha 👇"
 
-        if user_notes:
-            notes_insert = f" Đặc biệt còn có {user_notes}."
-        else:
-            notes_insert = ""
-
-        # 4-5 punchy sentences, ~58-65 words total
-        script = (
-            f"{hook} "
-            f"Điểm đáng tiền nhất là {feature_1}, dùng thực tế lại còn {feature_2}.{notes_insert} "
-            f"Chất lượng xịn sò mà giá đang ưu đãi chỉ hơn {formatted_price}, thảo nào lượt mua cao ngất ngưởng. "
-            f"Bấm ngay vào giỏ hàng góc trái bên dưới để chốt đơn trợ giá Shopee Video nha!"
-        )
         sanitized = sanitize_for_tts(script)
         word_count = len(sanitized.split())
-        logger.info(f"Generated High-Converting Fallback Package ({word_count} words).")
+        logger.info(f"Generated Authentic KOC Fallback Script ({word_count} words).")
         
         hashtags = self._generate_fallback_hashtags(product)
         return ScriptResult(

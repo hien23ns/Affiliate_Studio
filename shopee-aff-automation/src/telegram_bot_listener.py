@@ -30,6 +30,66 @@ from src.telegram_notifier import TelegramNotifier
 
 logger = logging.getLogger("TelegramBotListener")
 
+def extract_clean_search_keyword(raw_name: str, gemini_client=None) -> str:
+    """
+    Extracts a clean, pure Vietnamese product search term from raw CSV shop/product names.
+    e.g. 'MDVN1A Phone Case' -> 'ốp lưng iphone chống sốc'
+         'BANG BANG BAGS' -> 'túi xách nữ đeo chéo'
+         'Ba Kích Tím Quảng Ninh 9' -> 'ba kích tím tươi'
+    Uses Gemini API if available, else smart heuristics.
+    """
+    if gemini_client:
+        try:
+            prompt = (
+                f"Hãy trích xuất tên sản phẩm thuần tiếng Việt ngắn gọn, thông dụng nhất (từ 2 đến 4 từ) "
+                f"để tìm kiếm video review trên TikTok/YouTube Shorts từ tên sau: '{raw_name}'. "
+                f"Loại bỏ hoàn toàn mã shop, tên shop tiếng Anh, số đuôi như 9, vn, shop... "
+                f"Ví dụ: 'MDVN1A Phone Case' -> 'ốp lưng iphone chống sốc', 'BANG BANG BAGS' -> 'túi xách nữ đeo chéo', 'Ba Kích Tím Quảng Ninh 9' -> 'ba kích tím tươi'. "
+                f"Chỉ trả về đúng cụm từ khóa tiếng Việt, không kèm giải thích."
+            )
+            resp = gemini_client.models.generate_content(
+                model="gemini-2.5-flash-lite",
+                contents=prompt
+            )
+            kw = resp.text.strip().replace('"', '').replace("'", "").strip()
+            if kw and len(kw) < 40 and not any(bad in kw.lower() for bad in ["mdvn", "bang bang", "shop", "vn2"]):
+                return kw
+        except Exception:
+            pass
+
+    name_low = raw_name.lower()
+    if any(k in name_low for k in ["phone case", "case", "ốp", "op lung"]):
+        return "ốp lưng iphone chống sốc"
+    elif any(k in name_low for k in ["ba kích", "bakich"]):
+        return "ba kích tím tươi"
+    elif any(k in name_low for k in ["bags", "bag", "túi", "balo"]):
+        return "túi xách nữ đeo chéo"
+    elif any(k in name_low for k in ["kính", "kinh", "eyewear"]):
+        return "mắt kính thời trang"
+    elif any(k in name_low for k in ["closet", "váy", "đầm"]):
+        return "váy đầm thiết kế nữ"
+    elif any(k in name_low for k in ["glow_worm", "áo thun"]):
+        return "áo thun unisex form rộng"
+    elif any(k in name_low for k in ["hobby", "vo tri", "vô tri"]):
+        return "mô hình đồ chơi blindbox"
+    elif any(k in name_low for k in ["gym", "yoga", "đồ tập"]):
+        return "đồ tập gym yoga nữ"
+    elif any(k in name_low for k in ["sạc", "cáp"]):
+        return "dây cáp sạc nhanh"
+
+    words = raw_name.split(" - ")[0].split(" | ")[0].strip().split()
+    clean_words = []
+    for w in words:
+        w_low = w.lower()
+        if re.match(r'^[A-Za-z0-9]{3,}$', w) and (any(c.isdigit() for c in w) or w.isupper()):
+            continue
+        if re.match(r'^\d+$', w) or '.vn' in w_low or w_low in ['shop', 'store', 'official', 'vip', 'vn']:
+            continue
+        clean_words.append(w)
+
+    clean_kw = " ".join(clean_words).strip()
+    return clean_kw if clean_kw else raw_name[:30]
+
 def start_bot_listener(once: bool = False, session_minutes: int = 0, timeout: int = 10):
     """
     Module 6: Interactive 2-Way Telegram Bot Controller.
@@ -556,17 +616,20 @@ def start_bot_listener(once: bool = False, session_minutes: int = 0, timeout: in
                     )
                     try:
                         fetcher.clean_raw_directories()
-                        search_kw = re.sub(r'\[.*?\]|\(.*?\)', '', prod['productName']).strip()
-                        search_kw = search_kw.split(" - ")[0].split(" | ")[0][:40]
+                        clean_search_kw = extract_clean_search_keyword(prod['productName'], gemini_client=script_gen.client)
+                        logger.info(f"CSV Item '{prod['productName']}' mapped to clean search keyword: '{clean_search_kw}'")
 
-                        if prod.get("imageUrls"):
-                            media_info = fetcher.fetch_media_for_product(prod)
-                        else:
-                            media_info = fetcher.search_viral_videos(search_kw, max_results=1)
-                            if media_info.get("type") == "error":
+                        # Priority 1: Search real review video (YouTube Shorts / TikTok)
+                        media_info = fetcher.search_viral_videos(clean_search_kw, max_results=1)
+                        if media_info.get("type") == "error":
+                            if prod.get("imageUrls"):
                                 media_info = fetcher.fetch_media_for_product(prod)
+                            else:
+                                real_imgs = fetcher.search_and_download_product_images(clean_search_kw, item_id="csv_fallback", max_count=5)
+                                if real_imgs:
+                                    media_info = {"type": "images", "files": real_imgs, "source": "product_photos_fallback"}
 
-                        _execute_render_pipeline(message, item_status, prod, media_info, user_notes=f"Sản phẩm hot từ CSV: {search_kw}")
+                        _execute_render_pipeline(message, item_status, prod, media_info, user_notes=f"Sản phẩm: {clean_search_kw}")
                         time.sleep(2)
                     except Exception as item_err:
                         logger.error(f"Error processing CSV item {prod['productName']}: {item_err}")
