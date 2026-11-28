@@ -548,11 +548,12 @@ class MediaFetcher:
         logger.info(f"Searching viral review videos for keyword: '{clean_kw}'...")
         downloaded_videos: List[str] = []
 
-        # Step 1: Search YouTube Shorts via yt-dlp (Primary source for real, high-quality review footage)
+        # Step 1: Search YouTube Shorts via yt-dlp (Prioritizes solo product review/unbox, HD 720p/1080p)
         ytdlp_queries = [
-            f"ytsearch10:{clean_kw} shorts",
             f"ytsearch10:{clean_kw} review #shorts",
-            f"ytsearch10:{clean_kw} tiktok"
+            f"ytsearch10:{clean_kw} unbox #shorts",
+            f"ytsearch10:{clean_kw} review",
+            f"ytsearch10:{clean_kw} shorts"
         ]
         for yq in ytdlp_queries:
             target_file = os.path.join(self.raw_videos_dir, "viral_search_yt_0.mp4")
@@ -566,7 +567,7 @@ class MediaFetcher:
                 "--default-search", "ytsearch10",
                 "--no-playlist",
                 "--max-downloads", "1",
-                "-f", "mp4/best[height<=1920]/best",
+                "-f", "bestvideo[height>=720][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1920][ext=mp4]+bestaudio/mp4/best[height<=1920]/best",
                 "--match-filter", "duration <= 120 & duration >= 8",
                 "-o", target_file,
                 yq
@@ -583,21 +584,37 @@ class MediaFetcher:
         if downloaded_videos:
             return {"type": "video", "files": downloaded_videos, "source": "youtube_shorts"}
 
-        # Step 2: Fallback to TikWM search
+        # Step 2: Fallback to TikWM search (prioritize hdplay 720p/1080p & filter dance/trends)
         try:
             api_url = "https://www.tikwm.com/api/feed/search"
             headers = {
                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
                 "Referer": "https://www.tikwm.com/"
             }
-            payload = {"keywords": clean_kw, "count": 10, "cursor": 0, "HD": 1}
+            # Search with review keyword to prioritize solo product reviews
+            search_query = f"{clean_kw} review"
+            payload = {"keywords": search_query, "count": 12, "cursor": 0, "HD": 1}
             resp = requests.post(api_url, data=payload, headers=headers, timeout=10)
+            if resp.status_code != 200 or resp.json().get("code") != 0:
+                payload = {"keywords": clean_kw, "count": 10, "cursor": 0, "HD": 1}
+                resp = requests.post(api_url, data=payload, headers=headers, timeout=10)
+
             if resp.status_code == 200:
                 res_json = resp.json()
                 if res_json.get("code") == 0:
                     raw_videos = res_json.get("data", {}).get("videos", [])
-                    candidate_videos = [v for v in raw_videos if 10 <= int(v.get("duration", 0)) <= 60]
+                    # Filter out dances, couples, trends, compilation clips
+                    avoid_tokens = ["dance", "nhay", "nhảy", "trend", "bienhinh", "biến hình", "couple", "tổng hợp"]
+                    candidate_videos = [
+                        v for v in raw_videos
+                        if 10 <= int(v.get("duration", 0)) <= 60
+                        and not any(bad in (v.get("title") or "").lower() for bad in avoid_tokens)
+                    ]
+                    if not candidate_videos:
+                        candidate_videos = [v for v in raw_videos if 10 <= int(v.get("duration", 0)) <= 60]
+
                     for idx, v_info in enumerate(candidate_videos[:max_results]):
+                        # Always strictly prioritize HD play stream (hdplay) over standard play
                         play_url = v_info.get("hdplay") or v_info.get("play") or v_info.get("wmplay")
                         if play_url:
                             target_file = os.path.join(self.raw_videos_dir, f"viral_search_v_{idx}.mp4")
@@ -608,6 +625,8 @@ class MediaFetcher:
                                         if chunk:
                                             f.write(chunk)
                                 if self.is_valid_video_file(target_file):
+                                    is_hd = bool(v_info.get("hdplay"))
+                                    logger.info(f"Downloaded review video via TikWM (HD={is_hd}): {target_file}")
                                     downloaded_videos.append(target_file)
                                     break
         except Exception:

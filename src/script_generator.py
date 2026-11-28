@@ -97,36 +97,42 @@ def sanitize_for_tts(text: str) -> str:
 
 def extract_natural_product_phrase(raw_name: str, category: str = "") -> str:
     """
-    Cleans raw shop name, codes, and English keywords into a natural Vietnamese spoken phrase.
-    NEVER includes English shop codes, numbers, or store names.
+    Cleans raw shop name, codes, and English keywords into a natural Vietnamese spoken phrase (3-5 words).
+    NEVER includes English shop codes, numbers, or long SEO keyword strings.
     Examples:
+      'Áo Croptop Nữ Ôm Body Cổ Tròn Tôn Dáng' -> 'em áo croptop này'
       'MDVN1A Phone Case' -> 'mẫu ốp lưng chống sốc này'
       'BANG BANG BAGS' -> 'em túi xách da thời trang này'
-      'Ba Kích Tím Quảng Ninh 9' -> 'ba kích tím chuẩn rừng này'
-      'Wz Kính.vn2' -> 'em kính mắt chống tia UV này'
-      'HAAN CLOSET' -> 'mẫu váy đầm xinh này'
-      'glow_worm.vn' -> 'chiếc áo thun unisex này'
-      'TheGioiVoTri.Hobby' -> 'món đồ chơi mô hình độc lạ này'
+      'Ba Kích Tím Quảng Ninh 9' -> 'ba kích tím ngâm rượu này'
+      'Quạt Cầm Tay Mini Tích Điện' -> 'chiếc quạt mini này'
     """
     name_low = raw_name.lower()
     cat_low = category.lower()
 
-    if any(k in name_low for k in ["phone case", "case", "ốp lưng", "op lung", "ốp"]):
+    if any(k in name_low for k in ["croptop", "crop top"]):
+        return "em áo croptop này"
+    elif any(k in name_low for k in ["phone case", "case", "ốp lưng", "op lung", "ốp"]):
         return "mẫu ốp lưng chống sốc này"
     elif any(k in name_low for k in ["ba kích", "bakich"]):
-        return "mẻ ba kích tím ngâm rượu chuẩn rừng này"
+        return "mẻ ba kích tím ngâm rượu này"
     elif any(k in name_low for k in ["bags", "bag", "túi", "balo", "ví"]):
         return "em túi xách da thời trang này"
     elif any(k in name_low for k in ["kính", "kinh", "eyewear", "glasses"]):
         return "em kính mắt chống tia UV này"
+    elif any(k in name_low for k in ["quạt", "fan"]):
+        return "chiếc quạt mini này"
+    elif any(k in name_low for k in ["son", "lipstick"]):
+        return "thỏi son này"
+    elif any(k in name_low for k in ["kem chống nắng", "sunscreen"]):
+        return "tuýp kem chống nắng này"
     elif any(k in name_low for k in ["closet", "váy", "đầm"]):
-        return "mẫu váy đầm thiết kế xinh này"
+        return "mẫu váy đầm xinh này"
     elif any(k in name_low for k in ["glow_worm", "áo thun", "hoodie", "streetwear"]):
-        return "chiếc áo thun unisex form rộng này"
+        return "chiếc áo thun form rộng này"
     elif any(k in name_low for k in ["hobby", "vo tri", "vô tri", "blindbox"]):
         return "món đồ chơi mô hình độc lạ này"
     elif any(k in name_low for k in ["active", "gym", "yoga", "đồ tập"]):
-        return "set đồ tập gym yoga tôn dáng này"
+        return "set đồ tập tôn dáng này"
     elif any(k in name_low for k in ["sạc", "cáp"]):
         return "dây cáp sạc nhanh này"
     elif any(k in name_low for k in ["tai nghe", "headphone"]):
@@ -143,7 +149,9 @@ def extract_natural_product_phrase(raw_name: str, category: str = "") -> str:
             continue
         clean_words.append(w)
 
-    clean_str = " ".join(clean_words).strip()
+    # Strictly limit to 2-3 core words so entire spoken phrase is only 3-5 words
+    short_words = clean_words[:3]
+    clean_str = " ".join(short_words).strip()
     if clean_str:
         return f"món {clean_str} này"
     return "món đồ tiện ích này"
@@ -199,6 +207,7 @@ Hãy sáng tạo nội dung bán hàng hoàn chỉnh cho sản phẩm sau:
 BẮT BUỘC TRẢ VỀ DUY NHẤT MỘT ĐỐI TƯỢNG JSON HỢP LỆ GỒM ĐÚNG 3 TRƯỜNG SAU (không kèm chữ nào khác ngoài JSON):
 1. "voice_script": Kịch bản lồng tiếng tiếng Việt cực kỳ tự nhiên, mượt mà, chân thực như bạn thân mách nước:
    - Độ dài: Đúng 50 đến 65 từ tiếng Việt (thời lượng đọc chuẩn 18 đến 22 giây).
+   - RÚT GỌN TÊN SẢN PHẨM TRONG LỜI THOẠI: Chỉ được gọi tên sản phẩm bằng cụm từ ngắn gọn 3 đến 5 từ tự nhiên (ví dụ: "{natural_phrase}", "em áo croptop này", "chiếc quạt mini này", "mẫu ốp lưng chống sốc này"). TUYỆT ĐỐI KHÔNG đọc nguyên cả chuỗi tiêu đề SEO dài dòng như "{name}".
    - TUYỆT ĐỐI CẤM nhắc đến các mã shop tiếng Anh, số hiệu như "MDVN1A", "BANG BANG BAGS", "glow_worm", hay các số đuôi như "9", "01". Chỉ gọi tự nhiên bằng "{natural_phrase}".
    - TUYỆT ĐỐI CẤM dùng các cụm từ văn mẫu rập khuôn: "Điểm đáng tiền nhất là...", "Đặc biệt còn có đánh giá...", "Chất lượng xịn sò...", "Món đồ chân ái...", "thảo nào lượt mua cao ngất ngưởng".
    - Kể theo phong cách trải nghiệm thật: Cầm trên tay cảm giác thế nào, giải quyết ngay điều khó chịu gì, giá đang giảm cực tốt ra sao.
