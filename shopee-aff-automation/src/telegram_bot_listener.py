@@ -442,19 +442,31 @@ def start_bot_listener(once: bool = False, session_minutes: int = 0, timeout: in
             name_col = None
             link_col = None
             comm_col = None
+            price_col = None
+            sales_col = None
+            image_col = None
 
             first_row = rows[0]
             for col in first_row.keys():
                 col_lower = str(col).lower().strip()
-                if any(k in col_lower for k in ["item name", "tên sản phẩm", "product name", "tên hàng", "tên"]):
+                if any(k in col_lower for k in ["item name", "tên sản phẩm", "product name", "tên hàng", "tên", "tiêu đề", "title"]):
                     if not name_col:
                         name_col = col
-                if any(k in col_lower for k in ["offer link", "link liên kết", "link sản phẩm", "url", "short link", "link"]):
+                if any(k in col_lower for k in ["offer link", "link liên kết", "link tiếp thị", "affiliate link", "link sản phẩm", "url", "short link", "link", "liên kết"]):
                     if not link_col:
                         link_col = col
-                if any(k in col_lower for k in ["commission rate", "hoa hồng", "tỷ lệ hoa hồng", "commission"]):
+                if any(k in col_lower for k in ["commission rate", "hoa hồng", "tỷ lệ hoa hồng", "commission", "rate"]):
                     if not comm_col:
                         comm_col = col
+                if any(k in col_lower for k in ["price", "giá bán", "giá", "original price", "giá gốc"]):
+                    if not price_col:
+                        price_col = col
+                if any(k in col_lower for k in ["sales", "đã bán", "lượt bán", "historical sold", "sold"]):
+                    if not sales_col:
+                        sales_col = col
+                if any(k in col_lower for k in ["image", "hình ảnh", "image url", "photo", "link ảnh", "ảnh"]):
+                    if not image_col:
+                        image_col = col
 
             if not name_col:
                 cols = list(first_row.keys())
@@ -481,14 +493,39 @@ def start_bot_listener(once: bool = False, session_minutes: int = 0, timeout: in
                     except Exception:
                         pass
 
+                price_val = 0
+                if price_col and r.get(price_col):
+                    try:
+                        clean_p = re.sub(r'[^\d]', '', str(r[price_col]))
+                        if clean_p:
+                            price_val = int(clean_p)
+                    except Exception:
+                        pass
+
+                sales_val = 1200
+                if sales_col and r.get(sales_col):
+                    try:
+                        clean_s = re.sub(r'[^\d]', '', str(r[sales_col]))
+                        if clean_s:
+                            sales_val = int(clean_s)
+                    except Exception:
+                        pass
+
+                image_urls = []
+                if image_col and r.get(image_col):
+                    img_u = str(r[image_col]).strip()
+                    if img_u.startswith("http"):
+                        image_urls.append(img_u)
+
                 products.append({
                     "itemId": f"csv_{abs(hash(p_name)) % 100000000}",
                     "productName": p_name,
                     "shortLink": p_link if p_link.startswith("http") else ShopeeHunter.generate_search_link(p_name),
                     "commissionRate": comm_val,
-                    "price": 0,
-                    "sales": 1200,
+                    "price": price_val,
+                    "sales": sales_val,
                     "ratingStar": 4.9,
+                    "imageUrls": image_urls,
                     "highlights": [f"Sản phẩm chọn lọc từ danh sách Affiliate: {p_name[:40]}"]
                 })
 
@@ -520,9 +557,12 @@ def start_bot_listener(once: bool = False, session_minutes: int = 0, timeout: in
                         search_kw = re.sub(r'\[.*?\]|\(.*?\)', '', prod['productName']).strip()
                         search_kw = search_kw.split(" - ")[0].split(" | ")[0][:40]
 
-                        media_info = fetcher.search_viral_videos(search_kw, max_results=1)
-                        if media_info.get("type") == "error":
+                        if prod.get("imageUrls"):
                             media_info = fetcher.fetch_media_for_product(prod)
+                        else:
+                            media_info = fetcher.search_viral_videos(search_kw, max_results=1)
+                            if media_info.get("type") == "error":
+                                media_info = fetcher.fetch_media_for_product(prod)
 
                         _execute_render_pipeline(message, item_status, prod, media_info, user_notes=f"Sản phẩm hot từ CSV: {search_kw}")
                         time.sleep(2)
