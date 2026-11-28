@@ -572,7 +572,7 @@ class VideoBuilder:
             font_param = "fontfile='C\\:/Windows/Fonts/arialbd.ttf'" if os.path.exists("C:/Windows/Fonts/arialbd.ttf") else "font=Arial"
             header_box = (
                 "drawbox=y=85:x=(iw-360)/2:w=360:h=42:color=black@0.65:t=fill,"
-                f"drawtext=text='⚡ DEAL HỜI SHOPEE ⚡':{font_param}:fontsize=22:fontcolor=yellow:x=(w-text_w)/2:y=96"
+                f"drawtext=text='DEAL HOT SHOPEE':{font_param}:fontsize=22:fontcolor=yellow:x=(w-text_w)/2:y=96"
             )
             # Soft translucent lower-third tint (40% opacity, 210px height) - video remains visible, no harsh black voids!
             lower_ribbon = "drawbox=y=1460:x=0:w=iw:h=210:color=black@0.40:t=fill"

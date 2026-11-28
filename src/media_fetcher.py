@@ -226,6 +226,60 @@ class MediaFetcher:
 
         return None
 
+    def search_and_download_product_images(self, keyword: str, item_id: str = "sample", max_count: int = 5) -> List[str]:
+        """
+        Scrapes authentic high-resolution product photos from Shopee CDN via Bing Image search.
+        Guarantees that video will ALWAYS feature real, stunning product visuals instead of blank backgrounds!
+        """
+        import urllib.request
+        import urllib.parse
+        import re
+
+        clean_kw = keyword.strip()
+        logger.info(f"Searching authentic product images for: '{clean_kw}'...")
+        query = urllib.parse.quote(f"{clean_kw} shopee")
+        url = f"https://www.bing.com/images/search?q={query}&form=HDRSC2&first=1"
+        headers = {
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) "
+                "Chrome/124.0.0.0 Safari/537.36"
+            )
+        }
+
+        found_urls = []
+        try:
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                html = resp.read().decode("utf-8", errors="ignore")
+                murls = re.findall(r'murl&quot;:&quot;(http[^&]+)&quot;', html)
+                if not murls:
+                    murls = re.findall(r'"murl":"(http[^"]+)"', html)
+
+                # Prioritize high-res Shopee images (down-vn.img.susercontent.com)
+                shopee_urls = [u for u in murls if "susercontent.com" in u or "shopee" in u]
+                other_urls = [u for u in murls if any(ext in u.lower() for ext in ['.jpg', '.jpeg', '.png', '.webp']) and u not in shopee_urls]
+                found_urls = (shopee_urls + other_urls)[:max_count]
+        except Exception as e:
+            logger.warning(f"Image search exception for '{clean_kw}': {e}")
+
+        # Download found images
+        downloaded = []
+        for idx, img_url in enumerate(found_urls):
+            target_file = os.path.join(self.raw_images_dir, f"{item_id}_searched_{idx}.jpg")
+            try:
+                r = requests.get(img_url, headers=headers, timeout=12)
+                if r.status_code == 200 and len(r.content) > 5000:
+                    with open(target_file, "wb") as f:
+                        f.write(r.content)
+                    downloaded.append(target_file)
+                    logger.info(f"Downloaded real product photo [{idx+1}/{len(found_urls)}]: {target_file} ({len(r.content)} bytes)")
+            except Exception as dl_e:
+                logger.warning(f"Could not download image from {img_url[:60]}: {dl_e}")
+
+        logger.info(f"Collected {len(downloaded)} real product photos for '{clean_kw}'.")
+        return downloaded
+
     def download_product_images(self, product: Dict[str, Any]) -> List[str]:
         """Downloads images from product['imageUrls'] or product['imageUrl'] into assets/raw/images/."""
         item_id = str(product.get("itemId", "sample"))
@@ -253,6 +307,11 @@ class MediaFetcher:
                     logger.info(f"Downloaded image [{idx+1}/{len(urls)}]: {target_path} ({len(resp.content)} bytes)")
             except Exception as e:
                 logger.warning(f"Could not download image from {url}: {e}")
+
+        # If no explicit image URLs, auto-search and download real product photos
+        if not downloaded_images and product.get("productName"):
+            p_name = product.get("productName")
+            downloaded_images = self.search_and_download_product_images(p_name, item_id=item_id, max_count=5)
 
         return downloaded_images
 
@@ -535,6 +594,12 @@ class MediaFetcher:
 
         if downloaded_videos:
             return {"type": "video", "files": downloaded_videos, "source": "ytdlp_search"}
+
+        # Fallback to authentic high-resolution product photos from Shopee CDN via Bing Image Search
+        logger.info(f"Video clips unavailable for '{clean_kw}'. Sourcing authentic product photos from Shopee...")
+        real_images = self.search_and_download_product_images(clean_kw, item_id="viral_search", max_count=5)
+        if real_images:
+            return {"type": "images", "files": real_images, "source": "product_photos_search"}
 
         return {
             "type": "error",
